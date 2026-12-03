@@ -80,6 +80,7 @@ class Predictor {
   void SemLearn(int bit);
   // the semantic-cache columns of the BITLSTM row (Predict(), every bit)
   void SemAppend();
+  void OnFirstArticle();
 
  private:
   void SemInit();
@@ -93,6 +94,7 @@ class Predictor {
   uint32_t Sem2UtCorrect(uint32_t p32);
   void Sem2UtLearn(int bit);
   void Sem2PredBit();
+  void SemKeyReset();
   // the cache's readout of the bit about to be predicted (Predict(), before
   // the layer-0 row), its layer-0 input and its end-mixer column
   void SemPredBit();
@@ -177,6 +179,7 @@ class Predictor {
   // final-mixer row learns on the error of z
   float end_z_ = 0.0f;
   void EndLearn(int bit);
+  void RekeyMixers();
   float sem_s1buf_[128] = {0.0f};   // the row plus the semantic-cache columns
   // the 13 columns of the BITLSTM row behind the stage-1 row (FW logit, true
   // bit position, transformer path state of MlPath); predictor.cpp, noinline.
@@ -192,6 +195,7 @@ class Predictor {
 
   friend unsigned long long PredictorLayoutTagFast();
   unsigned int last_p16_ = 32768;
+  bool first_article_done_ = false;
 };
 
 unsigned long long PredictorLayoutTagFast();

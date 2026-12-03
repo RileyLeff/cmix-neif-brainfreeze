@@ -66,6 +66,7 @@ class Mixer {
   void MetalrSteps0() { steps_ = 0; }
   void SetLimit(unsigned long long lim) { limit_ = lim; }
   size_t NumRows() const { return context_map_.size(); }
+  void Rekey();
 
  private:
   ContextData* GetContextData();
@@ -91,6 +92,7 @@ class Mixer {
   unsigned short mixw_xlines_ = 0;
   unsigned short mixw_full_ = 0;
   unsigned long long limit_ = 10000;
+  std::vector<ContextData> rekey_pool_;
 };
 
 void MixBankMain(Mixer* m, unsigned int count, float* out);

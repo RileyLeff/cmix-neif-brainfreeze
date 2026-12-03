@@ -954,6 +954,24 @@ struct TransformerOptImpl : ZRow {
     fw_nnz[b] = nnz;
   }
 
+  void fw_reset() {
+    if (fw_dW) std::memset(fw_dW, 0, sizeof(float) * size_t(FWK) * DMLP * D);
+    std::memset(fw_v, 0, sizeof(fw_v));
+    std::memset(fw_sq, 0, sizeof(fw_sq));
+    std::memset(fw_sh, 0, sizeof(fw_sh));
+    std::memset(fw_gxr, 0, sizeof(fw_gxr));
+    std::memset(fw_pc, 0, sizeof(fw_pc));
+    std::memset(fw_msd, 0, sizeof(fw_msd));
+    std::memset(fw_dx, 0, sizeof(fw_dx));
+    std::memset(fw_nnz, 0, sizeof(fw_nnz));
+    for (int b = 0; b < FWK; b++)
+      for (int j = 0; j < DMLP; j++) fw_pt[b][j] = -1;
+    fw_t = 0;
+    fw_u = 0;
+    fw_gel = true;
+    fw_denom = 0.0f;
+  }
+
   // The second head from x + dW h into its own buffers; the static head
   // (xn, q5, logits, probs208, last_hidden()) stays untouched.
   __attribute__((noinline)) void fw_head() {
@@ -1265,6 +1283,7 @@ const float* TransformerOpt::last_logits() const { return impl->logits; }
 const float* TransformerOpt::last_hidden() const { return impl->xn; }
 int TransformerOpt::hidden_size() { return D; }
 const float* TransformerOpt::last_key() const { return impl->sc_key; }
+void TransformerOpt::fw_reset() { impl->fw_reset(); }
 const float* TransformerOpt::last_key12() const { return impl->sc_key12; }
 
 AttnKind TransformerOpt::attn_kind() const { return impl->kind; }

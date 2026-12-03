@@ -9,6 +9,7 @@
 #include <sys/resource.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 Mixer::Mixer(const std::valarray<float>& inputs,
     const std::valarray<float>& extra_inputs,
     const unsigned long long& context, float learning_rate,
@@ -59,6 +60,13 @@ ContextData* Mixer::GetContextData() {
   } else {
     if (it != context_map_.end()) {
       data = &it->second;
+    } else if (!rekey_pool_.empty()) {
+      auto [ins, ok] = context_map_.insert({context_, std::move(rekey_pool_.back())});
+      rekey_pool_.pop_back();
+      data = &ins->second;
+      memset((void*)&data->weights[0], 0, sizeof(mixw_t) * inputs_size_);
+      if (extra_inputs_size_)
+        memset((void*)&data->extra_weights[0], 0, sizeof(mixw_t) * extra_inputs_size_);
     } else {
       auto [ins, ok] = context_map_.insert({context_, ContextData(inputs_size_, extra_inputs_size_)});
       data = &ins->second;
@@ -69,6 +77,15 @@ ContextData* Mixer::GetContextData() {
   simd_cached_data_ = data;
   simd_cache_valid_ = true;
   return data;
+}
+
+void Mixer::Rekey() {
+  for (auto& kv : context_map_) rekey_pool_.push_back(std::move(kv.second));
+  context_map_.clear();
+  simd_cache_valid_ = false;
+  simd_cached_data_ = nullptr;
+  primed_data_ = nullptr;
+  bank_data_ = nullptr;
 }
 
 void Mixer::Prime() {

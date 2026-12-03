@@ -83,6 +83,7 @@ class Tf1Engine {
   const float* LastHidden() const;
   int HiddenSize() const;
   const float* LastKey() const;
+  void ResetFastWeights();
   const float* LastKey12() const;
 
   // loss report; the coder accumulates no loss (see (1) in Step())

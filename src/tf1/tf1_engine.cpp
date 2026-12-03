@@ -763,6 +763,11 @@ int Tf1Engine::HiddenSize() const {
 const float* Tf1Engine::LastKey() const {
   return impl_->opt ? impl_->opt->last_key() : nullptr;
 }
+void Tf1Engine::ResetFastWeights() {
+  if (impl_->opt) impl_->opt->fw_reset();
+  impl_->fw_have = false;
+  impl_->fw_live = false;
+}
 const float* Tf1Engine::LastKey12() const {
   return impl_->opt ? impl_->opt->last_key12() : nullptr;
 }

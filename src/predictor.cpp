@@ -610,6 +610,20 @@ __attribute__((noinline)) void Predictor::EndLearn(int bit) {
   return p;
 }
 
+__attribute__((noinline)) void Predictor::OnFirstArticle() {
+  if (first_article_done_) return;
+  first_article_done_ = true;
+  SemKeyReset();
+  if (tf1_engine_) tf1_engine_->ResetFastWeights();
+  RekeyMixers();
+}
+
+__attribute__((noinline)) void Predictor::RekeyMixers() {
+  for (unsigned int i = 0; i < mixer_0_.size(); ++i) {
+    if (mixer_0_[i].NumRows() >= 8000u) mixer_0_[i].Rekey();
+  }
+}
+
  void Predictor::MetalrBlockEnde() {
   for (auto& m : mixer_0_) m.MetalrSteps0();
   for (auto& m : mixer_1_) m.MetalrSteps0();
@@ -1399,6 +1413,28 @@ __attribute__((noinline)) COLD_SIZE_ATTR void Predictor::Sem2Init() {
     s.ufw[c][3] = 0.0;
     for (int i = 0; i < 4; ++i) s.ufg[c][i] = 0.0;
   }
+}
+
+__attribute__((noinline)) void Predictor::SemKeyReset() {
+  auto rst = [](semantic_cache::State& s) {
+    using namespace semantic_cache;
+    for (int c = 0; c < 192; ++c) s.kmu[c] = 0.0;
+    s.kcnt = 0;
+    s.kmf = 0;
+    s.pend = 0;
+    const bool had_ins = (s.nins > 0);
+    s.nins = 0;
+    s.nn = 0;
+    s.htopb = -1;
+    std::memset(s.nh, 0, sizeof(s.nh));
+    for (int g = 0; g <= kG; ++g) s.fn[g] = 0;
+    if (s.slot && had_ins) {
+      const size_t sb = ((size_t)kL << kB) * kM * sizeof(Slot);
+      std::memset(s.slot, 0, sb);
+    }
+  };
+  rst(sem_);
+  if (sem2_) rst(*sem2_);
 }
 
 __attribute__((noinline)) void Predictor::Sem2UtByte(int topb) {

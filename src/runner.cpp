@@ -572,6 +572,9 @@ __attribute__((noinline)) static void AfterStreamByte(Predictor* p, unsigned cha
     timestamp_skip::Ende();
   }
   TextStartByte(p);
+  if (!AuthorBlockInert() && author_block::aut.Seite() >= 71148LL) {
+    p->OnFirstArticle();
+  }
   (void)p; (void)c;
 }
 
