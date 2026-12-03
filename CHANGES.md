@@ -1,3 +1,99 @@
+# Changes against `cmix-neif-2.0` (`35d1957`)
+
+**Modified:** December 2026.
+
+This file is the modification notice required by section 5a of the GNU General
+Public License v3.0 for `cmix-neif-brainfreeze`, forked from `cmix-neif-2.0`
+(<https://github.com/marwoelk/cmix-neif-2.0>, commit `35d1957`). The upstream
+`cmix-neif-2.0` changelog is preserved below.
+
+## 1. Online Memory, Dual Semantic Cache, Fast-Weight Prior Gradient & Pruning
+
+* **Dual Semantic Cache (`src/semantic_cache.h`, `src/predictor.{h,cpp}`, `src/tf1/opt/model_opt.{h,cpp}`, `src/tf1/tf1_engine.{h,cpp}`):**
+  Added a second semantic cache (`sem2`) keyed on transformer layer-12 residual
+  states (`LastKey12()`, `kNLog2=23`, `kFlip2=1`, `kPre2=48`) alongside `sem1`
+  (layer-2, `kNLog=24`, `kFlip=3`, `kPre=128`), sharing a widened 64 MiB stream
+  history ring (`kWhLog=26`). Wired `sem2` into layer-0, stage-1, and end-stage
+  correction/learning.
+* **Exact Fast-Weight Prior-Gate Gradient (`src/tf1/opt/bank_fw_prior.h`, `src/tf1/opt/glue.{h,cpp}`, `src/tf1/opt/model_opt.cpp`):**
+  Added the exact prior-logit gate derivative (`BankFwPriorAdd`) to the online
+  fast-weight backward pass (`fw_update`) and scaled the fast-weight step size
+  (`kap`) by `0.5x`.
+* **BITLSTM State Carry & Adaptive SSE Gate (`src/bit_head.{h,cpp}`, `src/final_mix.{h,cpp}`, `src/predictor.cpp`):**
+  Carried BITLSTM recurrent state `(h, c)` across windows (resetting only on
+  slot switches), indexed hidden projection refreshes by an explicit byte
+  boundary epoch (`OnByteBoundary()`), and replaced the fixed `0.4` SSE blend
+  with an adaptive 8-slot per-bitpos gate (`SseGate` / `SseLearn`).
+* **Mixer, Link-Context & Memory Allocation (`src/mixer/mixer.{h,cpp}`, `src/tf1/tf1_z3.h`, `src/models/ppmd_page.{h,cpp}`):**
+  Lifted `mixer_0_[0]` context limit to `65,536`, widened `tf1_z3` link-context
+  prefix (`budget=512`, `max_mentions=16`), lifted the PPMd dynamic page pool
+  ceiling from `4096 MiB` to `4480 MiB`, and set the RSS clamp `DYN_KLEMME_KIB`
+  to `10,300,000 KiB`.
+* **Legacy Model & DSM Pruning (`src/predictor.cpp`, `src/context-manager.cpp`, `src/models/match.{h,cpp}`, `src/models/fxcmv1.cpp`):**
+  Pruned unused legacy `cmix` models (`bracket_model_`, `direct_models_`,
+  `indirect_ns_models_`, `indirect_r_models_`, `grammar_match_`, `hashes_ind1`,
+  and `fxcmv1` `dcsm*`) while preserving exact mixer ABI slot indices and
+  maintaining match-length context selectors via `Match::StateOnlyPerceive()`.
+
+## 2. Redirect-to-Article Boundary Reset (`OnFirstArticle`)
+
+* **`src/runner.cpp`, `src/predictor.{h,cpp}`, `src/mixer/mixer.{h,cpp}`, `src/tf1/tf1_engine.{h,cpp}`, `src/tf1/opt/model_opt.{h,cpp}`:**
+  At the first article after the redirect block (`author_block::aut.Seite() >= 71148`),
+  `Predictor::OnFirstArticle()` clears redirect-era semantic cache means and LSH
+  buckets (`SemKeyReset()`), resets transformer fast-weight state (`fw_reset()`),
+  and recycles saturated `mixer_0_` tables (`>= 8000` rows) via a reusable
+  `Mixer::Rekey()` pool.
+
+## 3. Bit-Exact AVX2 Inference Speed Stack
+
+* **Attention (`src/tf1/opt/attn.cpp`):** Added fused `exp_quant_pairs<FIXED>`
+  skipping 8-lane groups strictly below `-9.80f` (exact for `EQ_BITS=13`) and
+  active-pair sparse value aggregation (`pv_int_pairs3_sparse`) when `<= 75%` of
+  pairs are non-zero.
+* **Fast Weights (`src/tf1/opt/model_opt.cpp`, `src/tf1/opt/glue.{h,cpp}`):**
+  Replaced full `FWK x DMLP` expiry scans with an `O(nnz)` pending-update ring
+  (`fw_ring_bj` / `fw_ring_n`), added column prefetching in `fw_apply`, and
+  removed the redundant `head_softcap_softmax` call in `fw_head` by returning
+  `out_softcap` from `head_plm_softcap_softmax`.
+* **Semantic Cache (`src/predictor.{h,cpp}`, `src/semantic_cache.h`):**
+  Deduplicated the `SemByteStart` probability scan across `sem1` and `sem2`,
+  replaced full insertion sort with exact partial selection of `kFlip`/`kFlip2`
+  indices, added a 0-ULP `sqrt` lookup table (`g_sem_sqrt_lut[8193]`), cached
+  follower weights (`fw_exp`), and registered both semantic key rings with the
+  hugepage allocator.
+* **Build (`makefile`):** Compiled `tf1_engine.cpp` and `model.cpp` at `-Os`
+  while keeping hot `src/tf1/opt/*.cpp` kernels at `-O3`.
+
+## 4. Self-Extracting x86-CM Packer & Compact Build Flags
+
+* **`tools_src/packer/` (`boot_models.h`, `build_packer.sh`, `cm_core.h`, `cm_params.h`, `x86t.h`):**
+  Extended the x86-CM packer with jump-target flags and distance contexts,
+  function/region contexts, big-endian 32-bit field transforms, adaptive mixer
+  learning-rate decay, tuned context mask, and removal of
+  `-fno-expensive-optimizations` in stage-2 compilation.
+* **`makefile`:** Added `-falign-functions=1 -falign-loops=1`,
+  `-Wl,-mllvm,-align-loops=1`, and `-Os` on non-TF1 units, reducing the final
+  `comp9` binary to `3,578,272 B`.
+
+## 5. Unsigned 8-Bit `ReLU^2` Quantization (`FX2_ACT_U8`) & Retrained Weights
+
+* **`src/tf1/opt/qmat_dense.cpp`, `src/tf1/opt/qmat_sparse.cpp`:**
+  Quantized non-negative `ReLU^2` `mlp.down` activations to unsigned `[0..254]`
+  and swapped `_mm256_maddubs_epi16` operands (`av` unsigned x `t` signed 4-bit
+  nibble, `FLUSH_PAIRS4=9`) with zero extra instructions.
+* **`weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5`, `src/transformer.h`, `src/tf1/weights_io.h`, `src/tf1/weights_io_compressed.cpp`:**
+  Replaced the `3,744,629 B` upstream weights container with the retrained and
+  Frozen-Q polished `FX2_ACT_U8` container (`3,292,874 B`, FNV-1a
+  `0xb306a58a7e657f47`).
+
+## 6. Open-Source Training & Export Pipeline
+
+* **`train/`, `TRAINING.md`:** Added self-contained scripts to reproduce the
+  100M BF16 Mega-Teacher, Top-32 logit cache, static 16-layer transformer QAT,
+  `FX2_ACT_U8` Frozen-Q polish, and bounded-carry `FX2TFWP5` `.np2.c5` export.
+
+---
+
 # Changes against `cmix-neif-1.0`
 
 The reference point is `cmix-neif-1.0`, the previous version of this entry,

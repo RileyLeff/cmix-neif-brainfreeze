@@ -15,7 +15,8 @@ individual source files are unchanged and remain in force.
 | `fx-cmix` | Kaido Orav | GPL-3 |
 | `fx2-cmix` | Kaido Orav, Byron Knoll | GPL-3 |
 | `cmix-lex`: the fork base, derived from `fx2-cmix` (Kaido Orav, Byron Knoll), with Kaido Orav's text model `fxcm_v26`; Hutter Prize 2026, awarded to Ibrahim Marcouch and Kaido Orav | Ibrahim Marcouch | GPL-3 |
-| **`cmix-neif-1.0`: the previous version of this entry**, on which this version is built (`github.com/marwoelk/cmix-neif-1.0`, commit `1c9ea5ed`); its changes against `cmix-lex` are listed in its `CHANGES.md` | Marcus Wölk | GPL-3 |
+| **`cmix-neif-1.0`**: previous version (`github.com/marwoelk/cmix-neif-1.0`, commit `1c9ea5ed`); its changes against `cmix-lex` are listed in its `CHANGES.md` | Marcus Wölk | GPL-3 |
+| **`cmix-neif-2.0`: the direct fork base of `cmix-neif-brainfreeze`** (`github.com/marwoelk/cmix-neif-2.0`, commit `35d1957`), adding SEMCACHE, the census transform, fast weights, the NP2 weight container, and the x86-CM packer | Marcus Wölk | GPL-3 |
 | **`cmix-neif-beehive`** (`github.com/galqiwi/cmix-neif-beehive`, commit `92c07c0b`; a fork of `cmix-neif-1.0`): the architecture and training recipe of the transformer (attention residuals, one key and value head shared by all query heads, value embeddings, MLP width 1024, prior-logit head, weight rows of 2, 3 or 4 bits, quantization-aware training with a size term as the cool-down); the engine parts that implement them, adapted (`src/tf1/opt/attnres_mix.h`, the attention-residual reads, the depth mixture and the expansion of the shared key and value head with the value embeddings in `src/tf1/opt/model_opt.cpp`, the loader parts in `src/tf1/opt/arena_build.cpp`, the kernel of the shared key and value head in `src/tf1/opt/attn.cpp`, the prior-logit head in `src/tf1/opt/glue.cpp`); the prefetch depth of the dense kernels (`src/tf1/opt/qmat_dense.cpp`); the confidence of the transformer as context of a layer-0 mixer (`src/predictor.cpp`); the training scripts on which the trainer of this entry is built (`training/tf/3_train/tree/`, the export tools in `training/tf/3_train/export/`, each file naming its source file); the weights from which the training of the shipped transformer weights started | Vladimir Malinovskii | GPL-3 |
 | attention residuals (a softmax-weighted mixture of earlier sublayer outputs in place of the residual sum), *Attention Residuals*, arXiv 2603.15031, through `cmix-neif-beehive` | Kimi Team | - (a method) |
 | the online normalizer of the softmax, by which the engine evaluates the depth mixture of the attention residuals (`src/tf1/opt/model_opt.cpp`, `src/tf1/opt/attnres_mix.h`), through `cmix-neif-beehive` | M. Milakov, N. Gimelshein, *Online normalizer calculation for softmax* (2018, arXiv 1805.02867) | - (a method) |
@@ -77,14 +78,16 @@ xxHash32 steps of its pair and triple hashes were removed with it and are no
 longer in the program.
 
 The pre-trained weights shipped with this entry, those of the transformer and
-those of BITLSTM, were trained on `enwik9` alone. The transformer weights were
-trained for this entry, starting from the weights that Vladimir Malinovskii
-trained for `cmix-neif-beehive` from a random initialisation on the training
-package of `cmix-neif-1.0`. The weights of BITLSTM were trained for this entry.
-Neither Ivanov's weights, nor his article-separator constant, nor his
-preprocessor are used, and no weights of `cmix-obias` are used. How the weights
-were produced is described in section 5 of `README.md` and in
-`training/README.md`. The borrowed parts of the training are named in
+those of BITLSTM, were trained on `enwik9` alone. The transformer weights of
+`cmix-neif-brainfreeze` (`3,292,874 B`, FNV-1a `0xb306a58a7e657f47`) were
+retrained and Frozen-Q polished for `FX2_ACT_U8` using the open-source pipeline
+in `train/` and `TRAINING.md`, descending from the `cmix-neif-2.0` /
+`cmix-neif-beehive` weights lineage. The BITLSTM weights are inherited unchanged
+from `cmix-neif-2.0`. Neither Ivanov's weights, nor his article-separator
+constant, nor his preprocessor are used, and no weights of `cmix-obias` are
+used. How the transformer weights were produced is described in `TRAINING.md`
+(and the upstream data-preparation/BITLSTM pipeline in `training/README.md`).
+The borrowed parts of the upstream training tree are named in
 `training/ATTRIBUTION.md`.
 
 ## Data shipped with the source
@@ -112,10 +115,18 @@ nothing ships.
 
 ## Changes
 
-This version was changed in 2026 by Marcus Wölk (Marcus Woelk), first as
-`cmix-neif-1.0` and then as this version.  The changes of this version concern
-the semantic cache SEMCACHE, the census pages and their metadata block, the
-start of the text and reversible rules on the page text, the pre-trained
-transformer and BITLSTM, the mixer and the PPMd model, and the packer of the
-archive.  A build of the source published here reproduces the submitted
-compressor byte for byte.
+`cmix-neif-brainfreeze` was modified in December 2026 on top of `cmix-neif-2.0`
+(commit `35d1957`). The December 2026 modifications (listed in `CHANGES.md`)
+cover the dual semantic cache, fast-weight prior-gate gradient, `OnFirstArticle`
+redirect-boundary reset, BITLSTM state carry and adaptive SSE gate, legacy
+model pruning, the bit-exact AVX2 speed stack, x86-CM packer improvements,
+unsigned 8-bit `ReLU^2` (`FX2_ACT_U8`) MLP-down activation quantization, the
+retrained and Frozen-Q polished transformer weights container, and the
+open-source training pipeline in `train/`.
+
+The fork base `cmix-neif-2.0` was changed in 2026 by Marcus Wölk (Marcus Woelk),
+first as `cmix-neif-1.0` and then as `cmix-neif-2.0`, introducing SEMCACHE, the
+census pages and their metadata block, the start of the text and reversible
+rules on the page text, the pre-trained transformer and BITLSTM, the mixer and
+the PPMd model, and the packer of the archive.  A build of the source published
+here reproduces the submitted compressor byte for byte.
