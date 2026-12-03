@@ -386,7 +386,7 @@ void qgemv_add(const QDense& m, const uint8_t* act, float* out) {
 __attribute__((noinline)) static int relu2q_phase2(const QDense& m, const float* y, float s_next,
                          uint8_t* q_out, uint16_t* idx_out) {
   const __m256 vs = _mm256_set1_ps(s_next);
-  const __m256 v127 = _mm256_set1_ps(127.0f);
+  const __m256 v127 = _mm256_set1_ps(254.0f);
   const __m256 vz = _mm256_setzero_ps();
   const int ng2 = m.ngroups & ~1;
   for (int g = 0; g < ng2; g += 2) {
@@ -470,7 +470,7 @@ int qgemv_relu2q(const QDense& m, const uint8_t* act, float s_next,
   run_g8<6, PFN_DEFAULT>(m, act, e);
   // phase 2a: relu^2 + quantize, two groups (16 outputs) per iteration
   const __m256 vs = _mm256_set1_ps(s_next);
-  const __m256 v127 = _mm256_set1_ps(127.0f);
+  const __m256 v127 = _mm256_set1_ps(254.0f);
   const __m256 vz = _mm256_setzero_ps();
   const int ng2 = m.ngroups & ~1;
   for (int g = 0; g < ng2; g += 2) {

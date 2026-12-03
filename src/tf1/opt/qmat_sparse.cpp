@@ -194,7 +194,9 @@ inline void epi_add(const int32_t* acc, const float* fold, float* out) {
 // [0, 65535], stored as x - 32768), recovered at flush by xor 0x8000 +
 // zero-extend. 18 * 3556 = 64008 <= 65535 -> same flush cadence as int8.
 // ---------------------------------------------------------------------------
-constexpr int FLUSH_PAIRS4 = 18;
+// FX2_ACT_U8: maddubs(unsigned av in [0..254], signed nibbles t in [0..14]):
+// max per-pair = 2 * 254 * 14 = 7112; 9 * 7112 = 64008 <= 65535 (exact biased-s16, zero extra ops!).
+constexpr int FLUSH_PAIRS4 = 9;
 
 // block b covers rows [32b,32b+32) (low nibbles) and [96+32b,96+32b+32)
 #define QS4_BLOCK(b, AL0, AL1, AH0, AH1)                                     \
@@ -204,15 +206,15 @@ constexpr int FLUSH_PAIRS4 = 18;
     __m256i wl = _mm256_and_si256(w, m0F);                                   \
     __m256i xl = _mm256_and_si256(x, m0F);                                   \
     __m256i t = _mm256_unpacklo_epi8(wl, xl);                                \
-    AL0 = _mm256_add_epi16(AL0, _mm256_maddubs_epi16(t, av));                \
+    AL0 = _mm256_add_epi16(AL0, _mm256_maddubs_epi16(av, t));                \
     t = _mm256_unpackhi_epi8(wl, xl);                                        \
-    AL1 = _mm256_add_epi16(AL1, _mm256_maddubs_epi16(t, av));                \
+    AL1 = _mm256_add_epi16(AL1, _mm256_maddubs_epi16(av, t));                \
     w = _mm256_and_si256(_mm256_srli_epi16(w, 4), m0F);                      \
     x = _mm256_and_si256(_mm256_srli_epi16(x, 4), m0F);                      \
     t = _mm256_unpacklo_epi8(w, x);                                          \
-    AH0 = _mm256_add_epi16(AH0, _mm256_maddubs_epi16(t, av));                \
+    AH0 = _mm256_add_epi16(AH0, _mm256_maddubs_epi16(av, t));                \
     t = _mm256_unpackhi_epi8(w, x);                                          \
-    AH1 = _mm256_add_epi16(AH1, _mm256_maddubs_epi16(t, av));                \
+    AH1 = _mm256_add_epi16(AH1, _mm256_maddubs_epi16(av, t));                \
   }
 
 #define QS4_PAIR()                                                           \

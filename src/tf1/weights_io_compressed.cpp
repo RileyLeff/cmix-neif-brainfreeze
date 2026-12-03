@@ -747,7 +747,7 @@ WeightsFile WeightsFile::load_compressed(const char* path) {
   // reader decodes (it was a second read of the file in the engine)
   unsigned long long h = 14695981039346656037ULL;
   for (size_t i = 0; i < n; i++) h = (h ^ buf[i]) * 1099511628211ULL;
-  if (h != 0xaec368ac6a568632ULL)
+  if (h != 0xb306a58a7e657f47ULL)
     msg_stop(207)
 ;
   Reader r{buf + 8, n - 8, path};   // behind the magic (fixed by the fingerprint)
