@@ -84,12 +84,12 @@ class Predictor {
 
  private:
   void SemInit();
-  void Sem1ByteStart(int pb);
+  void Sem1ByteStart(int pb, bool live, double p1, int t1);
   void SemUtByte(int topb);
   uint32_t SemUtCorrect(uint32_t p32);
   void SemUtLearn(int bit);
   void Sem2Init();
-  void Sem2ByteStart(int pb);
+  void Sem2ByteStart(int pb, bool live, double p1, int t1);
   void Sem2UtByte(int topb);
   uint32_t Sem2UtCorrect(uint32_t p32);
   void Sem2UtLearn(int bit);

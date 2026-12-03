@@ -482,6 +482,8 @@ struct TransformerOptImpl : ZRow {
   float fw_sh[FWK][DMLP];
   alignas(64) float fw_gxr[FWR][D];    // gx of the last FWR updates
   alignas(64) int32_t fw_pt[FWK][DMLP];     // update whose step is pending, or -1
+  uint16_t fw_ring_bj[FWR][FWK * FW_TOPK];  // packed (b<<12)|j per pending update slot
+  int fw_ring_n[FWR];                       // entries in each ring slot (zeroed by MapNull)
   float fw_pc[FWK][DMLP];              // its coefficient step * sh
   int32_t fw_u;                         // updates so far
   float fw_msd[FWK];                   // msd of the last renewal
@@ -929,6 +931,13 @@ struct TransformerOptImpl : ZRow {
       for (int u = 0; u < 8; u++)
         a[u] = b == 0 ? _mm256_setzero_ps() : _mm256_load_ps(fw_dx + jc + 8 * u);
       for (int k = 0; k < nnz; k++) {
+        if (k + 2 < nnz) {
+          const char* pf = reinterpret_cast<const char*>(dWb + size_t(lst[k + 2]) * D + jc);
+          _mm_prefetch(pf, _MM_HINT_T0);
+          _mm_prefetch(pf + 64, _MM_HINT_T0);
+          _mm_prefetch(pf + 128, _MM_HINT_T0);
+          _mm_prefetch(pf + 192, _MM_HINT_T0);
+        }
         const int j = lst[k];
         float* col = dWb + size_t(j) * D + jc;
         const __m256 vh = _mm256_set1_ps(h[k]);
@@ -964,6 +973,7 @@ struct TransformerOptImpl : ZRow {
     std::memset(fw_msd, 0, sizeof(fw_msd));
     std::memset(fw_dx, 0, sizeof(fw_dx));
     std::memset(fw_nnz, 0, sizeof(fw_nnz));
+    std::memset(fw_ring_n, 0, sizeof(fw_ring_n));
     for (int b = 0; b < FWK; b++)
       for (int j = 0; j < DMLP; j++) fw_pt[b][j] = -1;
     fw_t = 0;
@@ -983,12 +993,10 @@ struct TransformerOptImpl : ZRow {
       sn += fw_xn[i] * fw_xn[i];
     }
     fw_denom = sx > 0.0f ? std::sqrt(sn / sx) : 0.0f;
-    qgemv_f32(M.unembed.m, fw_q, fw_logits);
     alignas(64) float raw[208];
-    std::memcpy(raw, fw_logits, sizeof(raw));
-    head_softcap_softmax(fw_logits, fw_probs208);  // fw_logits -> 15 tanh(l/15)
+    qgemv_f32(M.unembed.m, fw_q, raw);
     head_plm_softcap_softmax(raw, prior_f32, dot192(M.plm_w, fw_xn), fw_probs208,
-                             fw_prior_k, &fw_prior_gate);
+                             fw_prior_k, &fw_prior_gate, fw_logits);
   }
 
   // Backward and update on the last read row's second-head prediction with
@@ -999,21 +1007,22 @@ struct TransformerOptImpl : ZRow {
   __attribute__((noinline)) void fw_update(uint8_t y) {
     // The ring slot of this update; steps of update u - FWR
     // that are still pending need its gx, so they go now.
+    static_assert(DMLP <= 4096 && FWK <= 16, "packed (b<<12)|j fits uint16_t");
     const int32_t u = fw_u++;
-    float* const gx = fw_gxr[u & (FWR - 1)];
+    const int rslot = u & (FWR - 1);
+    float* const gx = fw_gxr[rslot];
     if (u >= FWR) {
-      const __m256i vo = _mm256_set1_epi32(u - FWR);
-      for (int b = 0; b < FWK; b++)
-        for (int j0 = 0; j0 < DMLP; j0 += 8) {
-          unsigned mk = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
-              _mm256_load_si256(reinterpret_cast<const __m256i*>(&fw_pt[b][j0])), vo))));
-          while (mk) {
-            const int j = j0 + __builtin_ctz(mk);
-            mk &= mk - 1;
-            fw_col_step(fw_dW + (size_t(b) * DMLP + j) * D, fw_pc[b][j], gx);
-            fw_pt[b][j] = -1;
-          }
+      const int32_t old_u = u - FWR;
+      const uint16_t* const rbj = fw_ring_bj[rslot];
+      const int rn = fw_ring_n[rslot];
+      for (int r = 0; r < rn; r++) {
+        const int b = rbj[r] >> 12;
+        const int j = rbj[r] & 0xFFF;
+        if (fw_pt[b][j] == old_u) {
+          fw_col_step(fw_dW + (size_t(b) * DMLP + j) * D, fw_pc[b][j], gx);
+          fw_pt[b][j] = -1;
         }
+      }
     }
     alignas(64) float dl[V];
     for (int o = 0; o < V; o++) {
@@ -1091,6 +1100,8 @@ struct TransformerOptImpl : ZRow {
     }
     const float step = float(kap) / (1.0f + hsh);
     // the dW step itself stays pending (see the members)
+    int rn = 0;
+    uint16_t* const rbj = fw_ring_bj[rslot];
     for (int b = 0; b < FWK; b++) {
       const uint16_t* const idx = fw_idx[b];
       const float* const sh = fw_sh[b];
@@ -1101,8 +1112,10 @@ struct TransformerOptImpl : ZRow {
                       fw_gxr[fw_pt[b][j] & (FWR - 1)]);
         fw_pt[b][j] = u;
         fw_pc[b][j] = step * sh[k];
+        rbj[rn++] = static_cast<uint16_t>((b << 12) | j);
       }
     }
+    fw_ring_n[rslot] = rn;
   }
 
   static_assert(PaketArenas::DIN_LAST == 32 && PaketArenas::DIN_MATCH == 32 && D % 8 == 0,

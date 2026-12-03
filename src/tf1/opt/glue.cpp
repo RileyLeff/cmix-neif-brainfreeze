@@ -387,16 +387,22 @@ void head_softcap_softmax(float* l, float* probs) {
 static_assert(208 == 208 && 208 == 208,
               "the prior head runs over 208 entries without pads");
 void head_plm_softcap_softmax(float* l, const float* prior, float hdot,
-                              float* probs, float* cached_k, float* cached_gate) {
+                              float* probs, float* cached_k, float* cached_gate,
+                              float* out_softcap) {
   const __m256 v15 = _mm256_set1_ps(15.0f);
   // softcap: the same operations as head_softcap_softmax
   alignas(32) float a[208];
   for (int i = 0; i < 208; i += 8)
     _mm256_store_ps(a + i, _mm256_div_ps(_mm256_loadu_ps(l + i), v15));
   for (int i = 0; i < 208; i += 16) {
-    _mm256_storeu_ps(l + i, _mm256_mul_ps(v15, tanh256_ps(_mm256_load_ps(a + i))));
-    _mm256_storeu_ps(l + i + 8,
-                     _mm256_mul_ps(v15, tanh256_ps(_mm256_load_ps(a + i + 8))));
+    __m256 c0 = _mm256_mul_ps(v15, tanh256_ps(_mm256_load_ps(a + i)));
+    __m256 c1 = _mm256_mul_ps(v15, tanh256_ps(_mm256_load_ps(a + i + 8)));
+    _mm256_storeu_ps(l + i, c0);
+    _mm256_storeu_ps(l + i + 8, c1);
+    if (out_softcap) {
+      _mm256_storeu_ps(out_softcap + i, c0);
+      _mm256_storeu_ps(out_softcap + i + 8, c1);
+    }
   }
   // c = max(log p, -12); p = 0 goes in as FLT_MIN (log256_ps needs a positive
   // normal input), log = -87.3, clamped to -12

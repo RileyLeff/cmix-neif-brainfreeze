@@ -61,6 +61,7 @@ TF1_DEP := tf1
 TF1_GATE_G1_DEFS := 
 TF1_OBJ := tf1_engine.o weights_io.o weights_io_compressed.o kernels.o model.o arena_build.o attn.o glue.o kda.o qmat_dense.o qmat_sparse.o model_opt.o tf1_z3.o tf1_prompt.o tf1_gate.o
 TF1_OZ_FLAGS := -Oz
+TF1_SRCS_OS := src/tf1/tf1_engine.cpp src/tf1/model.cpp
 TF1_SRCS := src/tf1/tf1_engine.cpp src/tf1/weights_io.cpp src/tf1/weights_io_compressed.cpp src/tf1/kernels.cpp src/tf1/model.cpp src/tf1/opt/arena_build.cpp src/tf1/opt/attn.cpp src/tf1/opt/glue.cpp src/tf1/opt/kda.cpp src/tf1/opt/qmat_dense.cpp src/tf1/opt/qmat_sparse.cpp src/tf1/opt/model_opt.cpp src/tf1/tf1_z3.cpp src/tf1/tf1_prompt.cpp src/tf1/tf1_gate.cpp
 TF1_SRCS_OZ := src/tf1/weights_io.cpp src/tf1/weights_io_compressed.cpp src/tf1/opt/arena_build.cpp src/tf1/tf1_prompt.cpp src/tf1/tf1_z3.cpp src/tf1/tf1_gate.cpp
 WORDLBL_CXXFLAGS := -Os -m64 -std=c++17 -march=x86-64-v3 -mtune=znver2 -fno-pie -fno-direct-access-external-data -fno-rtti -fvisibility=hidden -ffp-model=precise -ffp-contract=off -fno-math-errno -fno-builtin -fno-threadsafe-statics -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -fdata-sections -ffunction-sections -Wall -Wno-unused-variable -fno-c++-static-destructors
@@ -145,7 +146,8 @@ comma := ,
 # Transformer inference engine (src/tf1/); the load path is compiled for
 # size.
 tf1: $(TF1_SRCS)
-	$(CC) $(TF1_CXXFLAGS) $(THROW_INC) -c $(filter-out $(TF1_SRCS_OZ),$(TF1_SRCS))
+	$(CC) $(TF1_CXXFLAGS) $(THROW_INC) -c $(filter-out $(TF1_SRCS_OS) $(TF1_SRCS_OZ),$(TF1_SRCS))
+	$(CC) $(TF1_CXXFLAGS) -Os $(THROW_INC) -c $(TF1_SRCS_OS)
 	$(CC) $(TF1_CXXFLAGS) $(TF1_OZ_FLAGS) $(THROW_INC) -c $(filter $(TF1_SRCS_OZ),$(TF1_SRCS))
 
 cmix: fast slow cold $(RT_COMPAT_OBJ) $(DETNUM_DEP) $(B6_HINTS_DEP) $(BITL_DEP) $(TF1_DEP) $(WORDLBL_DEP) $(ADEPTHDET_DEP) $(ALLOC2_DEP) $(MXSDET_DEP) $(MXPDET_DEP)

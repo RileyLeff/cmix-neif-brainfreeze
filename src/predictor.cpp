@@ -762,6 +762,15 @@ static inline void SemUtStep(double* w, double* g2, const double* f, int n, doub
 // gets the zero page on its first read and stays in 4-KiB pages after the
 // first write; the periodic MADV_COLLAPSE of the allocation registry
 // (huge_pages.h) turns its densely resident blocks into huge pages.
+static double g_sem_sqrt_lut[8193];
+static bool g_sem_sqrt_ready = false;
+static inline void SemInitSqrtLut() {
+  if (g_sem_sqrt_ready) return;
+  g_sem_sqrt_lut[0] = 1.0;
+  for (int i = 1; i <= 8192; ++i) g_sem_sqrt_lut[i] = sqrt((double)i);
+  g_sem_sqrt_ready = true;
+}
+
 static void* SemTable(size_t bytes, bool reg) {
   const size_t kHuge = (size_t)2 << 20;
   const size_t len = (bytes + 2 * kHuge - 1) & ~(kHuge - 1);
@@ -775,8 +784,9 @@ static void* SemTable(size_t bytes, bool reg) {
 
 __attribute__((noinline)) COLD_SIZE_ATTR void Predictor::SemInit() {
   using namespace semantic_cache;
+  SemInitSqrtLut();
   semantic_cache::State& s = sem_;
-  s.key = (uint8_t*)SemTable((size_t)kN * kKB, false);
+  s.key = (uint8_t*)SemTable((size_t)kN * kKB, true);
   s.val = (uint8_t*)SemTable((size_t)kN, false);
   s.slot = (Slot*)SemTable(((size_t)kL << kB) * kM * sizeof(Slot), true);
   s.epos = (uint32_t*)SemTable((size_t)kN * 4, false);
@@ -829,11 +839,10 @@ __attribute__((noinline)) COLD_SIZE_ATTR void Predictor::SemInit() {
   }
 }
 
-__attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb) {
+__attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb, bool live, double p1, int t1) {
   using namespace semantic_cache;
   semantic_cache::State& s = sem_;
   strom_pb &= 0xFF;   // the previous stream byte; recent_bytes_[0] is the last injected one behind an injection
-  TreffByteStart(strom_pb);   // the top-1 path stage reads nothing of the cache
   if (!s.key) SemInit();
   s.ufresh = 1;   // layer-0 input: the next byte predicted is this stream byte
   // 1. the previous byte is complete: its entry goes into the memory and
@@ -892,19 +901,11 @@ __attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb) {
   s.nh[spos & 4095] = (uint32_t)s.nins;   // entries with a stream position <= spos - 1
   s.nn = 0;
   s.cell = -1;
-  if (!(manager_.tf1_gate_ctx1 == 0 && tf1_slot_->KtxLive())) {
+  if (!live) {
     for (int g = 0; g <= kG; ++g) s.fn[g] = 0;
     return;
   }
-  // 4. top-1 of the transformer row (that of the top-1 path stage) and its
-  // probability
-  const float* t = &tf1_slot_->BytePredict()[0];
-  const int t1 = treff_.a1;   // top-1 of this live row (TreffByteStart, above)
-  double sum = 0.0, rest = 0.0;
-  for (int i = 0; i < 256; ++i) { sum += (double)t[i]; if (i != t1) rest += (double)t[i]; }
-  if (!(sum > 0.0)) return;
-  const float cmiss = rest > 0.0 ? (float)(-semantic_cache::Log2(rest / sum)) : 64.0f;
-  const double p1 = 1.0 - exp2(-(double)cmiss);
+  if (p1 < 0.0) return;
   const bool q_ok = p1 < (double)kQpE3 / 1000.0;   // looked up
   const bool s_ok = p1 < (double)kSpE3 / 1000.0;   // stored
   if (!q_ok && !s_ok) return;
@@ -985,12 +986,21 @@ __attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb) {
       }
       h ^= part;
       s.chb[tb] = h;
-      // the kFlip least certain positions, ties to the lower position
-      int ord[kB];
+      // exact partial selection of kFlip least certain positions (ties to lower index)
+      int ord[kFlip];
+      int ord_v[kFlip];
+      int nsel = 0;
       for (int pp = 0; pp < kB; ++pp) {
-        int j = pp;
-        while (j > 0 && ad[ord[j - 1]] > ad[pp]) { ord[j] = ord[j - 1]; --j; }
-        ord[j] = pp;
+        const int v = ad[pp];
+        if (nsel < kFlip) {
+          int j = nsel++;
+          while (j > 0 && ord_v[j - 1] > v) { ord_v[j] = ord_v[j - 1]; ord[j] = ord[j - 1]; --j; }
+          ord_v[j] = v; ord[j] = pp;
+        } else if (v < ord_v[kFlip - 1]) {
+          int j = kFlip - 1;
+          while (j > 0 && ord_v[j - 1] > v) { ord_v[j] = ord_v[j - 1]; ord[j] = ord[j - 1]; --j; }
+          ord_v[j] = v; ord[j] = pp;
+        }
       }
       bix[tb * kProbe] = ((size_t)tb << kB) + h;
       for (int fl = 1; fl < kProbe; ++fl) bix[tb * kProbe + fl] = ((size_t)tb << kB) + (h ^ (1u << ord[fl - 1]));
@@ -1106,7 +1116,7 @@ __attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb) {
     const __m128i w = _mm_hadd_epi32(u, u);
     const int32_t d = _mm_cvtsi128_si32(w);
     const uint32_t kn2 = (uint32_t)_mm_extract_epi32(w, 1);
-    const double sim = kn2 > 0 ? d * qn / sqrt((double)kn2) : 0.0;
+    const double sim = kn2 > 0 ? d * qn / g_sem_sqrt_lut[kn2] : 0.0;
     if (nk < kK || sim > ks[nk - 1]) {
       int j = nk < kK ? nk++ : kK - 1;
       while (j > 0 && ks[j - 1] < sim) { ks[j] = ks[j - 1]; kid[j] = kid[j - 1]; --j; }
@@ -1125,15 +1135,17 @@ __attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb) {
       const int g = s.ghead;
       s.fn[g] = s.fn[0];
       s.fq[g] = s.fq[0];
-      for (int j = 0; j < s.fn[0]; ++j) { s.fvp[g][j] = s.fvp[0][j]; s.fsim[g][j] = s.fsim[0][j]; s.fal[g][j] = s.fal[0][j]; }
+      for (int j = 0; j < s.fn[0]; ++j) { s.fvp[g][j] = s.fvp[0][j]; s.fsim[g][j] = s.fsim[0][j]; s.fw_exp[g][j] = s.fw_exp[0][j]; s.fal[g][j] = s.fal[0][j]; }
     }
     s.fn[0] = nk;
     s.fq[0] = spos;
     // a continuation outside the history ring cannot be followed (the value
     // at this lookup stays)
+    const double tinv_c = 1000.0 / (double)kTE3;
     for (int j = 0; j < nk; ++j) {
       s.fvp[0][j] = (uint64_t)s.epos[kid[j]];
       s.fsim[0][j] = ks[j];
+      s.fw_exp[0][j] = exp((ks[j] - ks[0]) * tinv_c);
       s.fal[0][j] = (spos - s.fvp[0][j]) + (uint64_t)kWtMax < kHist ? 1 : 0;
     }
   }
@@ -1178,7 +1190,7 @@ __attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb) {
     for (int j = 0; j < s.fn[g]; ++j) {
       if (!s.fal[g][j] || s.fvp[g][j] + t >= spos) continue;
       const int c = s.hist[(s.fvp[g][j] + t) & (kHist - 1)];
-      const double w = exp((s.fsim[g][j] - s.fsim[g][0]) * tinv);
+      const double w = s.fw_exp[g][j];
       s.nbyte[nb] = (uint8_t)c;
       s.nw[nb] = w;
       s.asim[nb] = s.fsim[g][j] - s.fsim[g][0];
@@ -1373,7 +1385,7 @@ __attribute__((noinline)) COLD_SIZE_ATTR void Predictor::Sem2Init() {
   using namespace semantic_cache;
   if (!sem2_) sem2_.reset(new semantic_cache::State());
   semantic_cache::State& s = *sem2_;
-  s.key = (uint8_t*)SemTable((size_t)kN2 * kKB, false);
+  s.key = (uint8_t*)SemTable((size_t)kN2 * kKB, true);
   s.val = (uint8_t*)SemTable((size_t)kN2, false);
   s.slot = (Slot*)SemTable(((size_t)kL << kB) * kM * sizeof(Slot), true);
   s.epos = (uint32_t*)SemTable((size_t)kN2 * 4, false);
@@ -1485,7 +1497,7 @@ __attribute__((noinline)) void Predictor::Sem2UtByte(int topb) {
   }
 }
 
-__attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb) {
+__attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb, bool live, double p1, int t1) {
   using namespace semantic_cache;
   strom_pb &= 0xFF;
   if (!sem2_ || !sem2_->key) Sem2Init();
@@ -1539,17 +1551,11 @@ __attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb) {
   s.nh[spos & 4095] = (uint32_t)s.nins;
   s.nn = 0;
   s.cell = -1;
-  if (!(manager_.tf1_gate_ctx1 == 0 && tf1_slot_->KtxLive())) {
+  if (!live) {
     for (int g = 0; g <= kG; ++g) s.fn[g] = 0;
     return;
   }
-  const float* t = &tf1_slot_->BytePredict()[0];
-  const int t1 = treff_.a1;
-  double sum = 0.0, rest = 0.0;
-  for (int i = 0; i < 256; ++i) { sum += (double)t[i]; if (i != t1) rest += (double)t[i]; }
-  if (!(sum > 0.0)) return;
-  const float cmiss = rest > 0.0 ? (float)(-semantic_cache::Log2(rest / sum)) : 64.0f;
-  const double p1 = 1.0 - exp2(-(double)cmiss);
+  if (p1 < 0.0) return;
   const bool q_ok = p1 < (double)kQpE3 / 1000.0;
   const bool s_ok = p1 < (double)kSpE3 / 1000.0;
   if (!q_ok && !s_ok) return;
@@ -1622,11 +1628,20 @@ __attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb) {
       }
       h ^= part;
       s.chb[tb] = h;
-      int ord[kB];
+      int ord[kFlip2];
+      int ord_v[kFlip2];
+      int nsel = 0;
       for (int pp = 0; pp < kB; ++pp) {
-        int j = pp;
-        while (j > 0 && ad[ord[j - 1]] > ad[pp]) { ord[j] = ord[j - 1]; --j; }
-        ord[j] = pp;
+        const int v = ad[pp];
+        if (nsel < kFlip2) {
+          int j = nsel++;
+          while (j > 0 && ord_v[j - 1] > v) { ord_v[j] = ord_v[j - 1]; ord[j] = ord[j - 1]; --j; }
+          ord_v[j] = v; ord[j] = pp;
+        } else if (v < ord_v[kFlip2 - 1]) {
+          int j = kFlip2 - 1;
+          while (j > 0 && ord_v[j - 1] > v) { ord_v[j] = ord_v[j - 1]; ord[j] = ord[j - 1]; --j; }
+          ord_v[j] = v; ord[j] = pp;
+        }
       }
       bix[tb * kProbe2] = ((size_t)tb << kB) + h;
       for (int fl = 1; fl < kProbe2; ++fl) bix[tb * kProbe2 + fl] = ((size_t)tb << kB) + (h ^ (1u << ord[fl - 1]));
@@ -1729,7 +1744,7 @@ __attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb) {
     const __m128i w = _mm_hadd_epi32(u, u);
     const int32_t d = _mm_cvtsi128_si32(w);
     const uint32_t kn2 = (uint32_t)_mm_extract_epi32(w, 1);
-    const double sim = kn2 > 0 ? d * qn / sqrt((double)kn2) : 0.0;
+    const double sim = kn2 > 0 ? d * qn / g_sem_sqrt_lut[kn2] : 0.0;
     if (nk < kK || sim > ks[nk - 1]) {
       int j = nk < kK ? nk++ : kK - 1;
       while (j > 0 && ks[j - 1] < sim) { ks[j] = ks[j - 1]; kid[j] = kid[j - 1]; --j; }
@@ -1744,13 +1759,15 @@ __attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb) {
       const int g = s.ghead;
       s.fn[g] = s.fn[0];
       s.fq[g] = s.fq[0];
-      for (int j = 0; j < s.fn[0]; ++j) { s.fvp[g][j] = s.fvp[0][j]; s.fsim[g][j] = s.fsim[0][j]; s.fal[g][j] = s.fal[0][j]; }
+      for (int j = 0; j < s.fn[0]; ++j) { s.fvp[g][j] = s.fvp[0][j]; s.fsim[g][j] = s.fsim[0][j]; s.fw_exp[g][j] = s.fw_exp[0][j]; s.fal[g][j] = s.fal[0][j]; }
     }
     s.fn[0] = nk;
     s.fq[0] = spos;
+    const double tinv_c = 1000.0 / (double)kTE3;
     for (int j = 0; j < nk; ++j) {
       s.fvp[0][j] = (uint64_t)s.epos[kid[j]];
       s.fsim[0][j] = ks[j];
+      s.fw_exp[0][j] = exp((ks[j] - ks[0]) * tinv_c);
       s.fal[0][j] = (spos - s.fvp[0][j]) + (uint64_t)kWtMax < kHist ? 1 : 0;
     }
   }
@@ -1789,7 +1806,7 @@ __attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb) {
     for (int j = 0; j < s.fn[g]; ++j) {
       if (!s.fal[g][j] || s.fvp[g][j] + t >= spos) continue;
       const int c = s.hist[(s.fvp[g][j] + t) & (kHist - 1)];
-      const double w = exp((s.fsim[g][j] - s.fsim[g][0]) * tinv);
+      const double w = s.fw_exp[g][j];
       s.nbyte[nb] = (uint8_t)c;
       s.nw[nb] = w;
       s.asim[nb] = s.fsim[g][j] - s.fsim[g][0];
@@ -1945,8 +1962,22 @@ __attribute__((noinline)) void Predictor::Sem2PredBit() {
 }
 
 __attribute__((noinline)) void Predictor::SemByteStart(int strom_pb) {
-  Sem1ByteStart(strom_pb);
-  Sem2ByteStart(strom_pb);
+  TreffByteStart(strom_pb & 0xFF);
+  const bool live = (manager_.tf1_gate_ctx1 == 0 && tf1_slot_->KtxLive());
+  double p1 = -1.0;
+  int t1 = 0;
+  if (live) {
+    const float* t = &tf1_slot_->BytePredict()[0];
+    t1 = treff_.a1;
+    double sum = 0.0, rest = 0.0;
+    for (int i = 0; i < 256; ++i) { sum += (double)t[i]; if (i != t1) rest += (double)t[i]; }
+    if (sum > 0.0) {
+      const float cmiss = rest > 0.0 ? (float)(-semantic_cache::Log2(rest / sum)) : 64.0f;
+      p1 = 1.0 - exp2(-(double)cmiss);
+    }
+  }
+  Sem1ByteStart(strom_pb, live, p1, t1);
+  Sem2ByteStart(strom_pb, live, p1, t1);
 }
 
 __attribute__((noinline)) uint32_t Predictor::SemCorrect(uint32_t p32) {

@@ -120,7 +120,8 @@ void head_softcap_softmax(float* l, float* probs);
 
 void head_plm_softcap_softmax(float* l, const float* prior, float hdot,
                               float* probs, float* cached_k = nullptr,
-                              float* cached_gate = nullptr);
+                              float* cached_gate = nullptr,
+                              float* out_softcap = nullptr);
 // f16 emit of the 205 probabilities (vcvtps2ph round-nearest-even)
 void probs_to_f16(const float* probs, uint16_t* out);
 // e2e-test helper, matches test_e2e's sanity loss term

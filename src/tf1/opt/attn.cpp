@@ -591,6 +591,93 @@ inline void qk_scan3(const int8_t* kh, const int32_t (*qp32)[32],
 // PV for the three query heads over the one V head: two sweeps, each over one
 // 64-byte line (32 dims) of every 128-byte pair row, 3 x 4 int32 accumulators;
 // chunking and the fp32 fold exactly as pv_int_pairs per head
+// Fused exact exp + int13 quantize: for d < -9.80f, exp(d) * 8191 < 0.454 < 0.5,
+// so round-to-nearest-even is identically 0. Groups with all 8 lanes < -9.80f skip
+// exp256_ps completely; active groups run exact exp256_ps + cvtps_epi32.
+template <bool FIXED>
+__attribute__((noinline)) int32_t exp_quant_pairs(const float* sc, int n, float m,
+                                                  float thr, int32_t* ep) {
+  static_assert(EQ_BITS == 13 && EQ_MAX == 8191, "exact threshold -9.80f assumes EQ_BITS==13");
+  const float eff_thr = thr < 9.80f ? thr : 9.80f;
+  const __m256 vm = _mm256_set1_ps(m);
+  const __m256 vthr = _mm256_set1_ps(-eff_thr);
+  const __m256 vmax = _mm256_set1_ps(static_cast<float>(EQ_MAX));
+  const __m128i vz128 = _mm_setzero_si128();
+  __m256i vs = _mm256_setzero_si256();
+  const int G = FIXED ? (ATTN_WIN / 8) : ((n + 7) >> 3);
+  for (int g = 0; g < G; g++) {
+    const __m256 d = _mm256_sub_ps(_mm256_load_ps(sc + 8 * g), vm);
+    const __m256 k = _mm256_cmp_ps(d, vthr, _CMP_GE_OQ);
+    if (_mm256_movemask_ps(k) == 0) {
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(ep + 4 * g), vz128);
+      continue;
+    }
+    const __m256 e = _mm256_and_ps(exp256_ps(d), k);
+    const __m256i x = _mm256_cvtps_epi32(_mm256_mul_ps(e, vmax));
+    vs = _mm256_add_epi32(vs, x);
+    const __m256i ev = _mm256_shuffle_epi32(x, _MM_SHUFFLE(2, 0, 2, 0));
+    const __m256i od = _mm256_shuffle_epi32(x, _MM_SHUFFLE(3, 1, 3, 1));
+    const __m256i pr = _mm256_or_si256(ev, _mm256_slli_epi32(od, 16));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(ep + 4 * g),
+                     _mm256_castsi256_si128(pr));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(ep + 4 * g + 2),
+                     _mm256_extracti128_si256(pr, 1));
+  }
+  __m128i lo = _mm_add_epi32(_mm256_castsi256_si128(vs),
+                             _mm256_extracti128_si256(vs, 1));
+  lo = _mm_add_epi32(lo, _mm_shuffle_epi32(lo, _MM_SHUFFLE(1, 0, 3, 2)));
+  lo = _mm_add_epi32(lo, _mm_shuffle_epi32(lo, _MM_SHUFFLE(2, 3, 0, 1)));
+  return _mm_cvtsi128_si32(lo);
+}
+
+alignas(64) uint16_t g_act_p[ATTN_WIN / 2 + 16];
+
+// Bit-exact sparse PV over active pair indices (g_ep3[0][p]|g_ep3[1][p]|g_ep3[2][p] != 0).
+// Exact because EQ_CHUNK (1024) >= (ATTN_WIN + 1) / 2 (1024) => single int32 accumulation.
+__attribute__((noinline)) void pv_int_pairs3_sparse(const int8_t* v,
+                                                    const uint16_t* act,
+                                                    int nact, const float* rq3,
+                                                    float* out192) {
+  static_assert(EQ_CHUNK >= (ATTN_WIN + 1) / 2, "sparse PV requires non-chunked exact int32 sum");
+  for (int half = 0; half < 2; half++) {
+    __m256i a00 = _mm256_setzero_si256(), a01 = a00, a02 = a00, a03 = a00;
+    __m256i a10 = a00, a11 = a00, a12 = a00, a13 = a00;
+    __m256i a20 = a00, a21 = a00, a22 = a00, a23 = a00;
+    const int8_t* const vh = v + half * 64;
+    for (int i = 0; i < nact; i++) {
+      if (i + 4 < nact) {
+        _mm_prefetch(reinterpret_cast<const char*>(
+                         vh + static_cast<size_t>(act[i + 4]) * (2 * ATTN_DH)),
+                     _MM_HINT_T0);
+      }
+      const int p = act[i];
+      const int8_t* const vp = vh + static_cast<size_t>(p) * (2 * ATTN_DH);
+      const __m256i q0 = _mm256_set1_epi32(g_ep3[0][p]);
+      const __m256i q1 = _mm256_set1_epi32(g_ep3[1][p]);
+      const __m256i q2 = _mm256_set1_epi32(g_ep3[2][p]);
+#define PV3S_T(T, A0, A1, A2)                                                 \
+  {                                                                           \
+    const __m256i x = _mm256_cvtepi8_epi16(                                   \
+        _mm_load_si128(reinterpret_cast<const __m128i*>(vp + 16 * (T))));     \
+    A0 = _mm256_add_epi32(A0, _mm256_madd_epi16(q0, x));                      \
+    A1 = _mm256_add_epi32(A1, _mm256_madd_epi16(q1, x));                      \
+    A2 = _mm256_add_epi32(A2, _mm256_madd_epi16(q2, x));                      \
+  }
+      PV3S_T(0, a00, a10, a20) PV3S_T(1, a01, a11, a21)
+      PV3S_T(2, a02, a12, a22) PV3S_T(3, a03, a13, a23)
+#undef PV3S_T
+    }
+    const __m256i acc[3][4] = {{a00, a01, a02, a03}, {a10, a11, a12, a13},
+                               {a20, a21, a22, a23}};
+    for (int h = 0; h < 3; h++) {
+      const __m256 vf = _mm256_set1_ps(rq3[h]);
+      for (int t = 0; t < 4; t++)
+        _mm256_store_ps(out192 + h * ATTN_DH + half * 32 + 8 * t,
+                        _mm256_mul_ps(_mm256_cvtepi32_ps(acc[h][t]), vf));
+    }
+  }
+}
+
 __attribute__((noinline)) void pv_int_pairs3(const int8_t* v, int np,
                                              const float* rq3, float* out192) {
   const bool chunked = EQ_CHUNK < (ATTN_WIN + 1) / 2;
@@ -665,13 +752,37 @@ inline void attn_impl_shkv(const AttnKV& kv, const int8_t* q192,
   qk_scan3<FIXED>(&kv.k[0][0][0][0], qp32, coef3, n, m3);
   float rq3[ATTN_NH];
   for (int h = 0; h < ATTN_NH; h++) {
-    int kept;
-    (void)exp_pass<FIXED>(g_sc3[h], n, m3[h], thr, g_eb3[h], kept);
-    if (kept3) kept3[h] = kept;
-    const int32_t sq = quant_e_pairs(g_eb3[h], n, g_ep3[h]);
+    const int32_t sq = exp_quant_pairs<FIXED>(g_sc3[h], n, m3[h], thr, g_ep3[h]);
+    if (kept3) kept3[h] = n;
     rq3[h] = sv3[h] / static_cast<float>(sq);
   }
-  pv_int_pairs3(&kv.v[0][0][0], (n + 1) >> 1, rq3, out192);
+  const int np = FIXED ? (ATTN_WIN / 2) : ((n + 1) >> 1);
+  // Build compact list of active pairs where any of the 3 heads has e_q != 0
+  const __m256i vz = _mm256_setzero_si256();
+  int nact = 0;
+  int p = 0;
+  for (; p + 8 <= np; p += 8) {
+    const __m256i u = _mm256_or_si256(
+        _mm256_or_si256(
+            _mm256_load_si256(reinterpret_cast<const __m256i*>(g_ep3[0] + p)),
+            _mm256_load_si256(reinterpret_cast<const __m256i*>(g_ep3[1] + p))),
+        _mm256_load_si256(reinterpret_cast<const __m256i*>(g_ep3[2] + p)));
+    unsigned nz = static_cast<unsigned>(
+        ~_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(u, vz)))) & 0xFFu;
+    while (nz) {
+      g_act_p[nact++] = static_cast<uint16_t>(p + __builtin_ctz(nz));
+      nz &= nz - 1;
+    }
+  }
+  for (; p < np; p++) {
+    if ((g_ep3[0][p] | g_ep3[1][p] | g_ep3[2][p]) != 0)
+      g_act_p[nact++] = static_cast<uint16_t>(p);
+  }
+  if (nact * 4 <= np * 3) {
+    pv_int_pairs3_sparse(&kv.v[0][0][0], g_act_p, nact, rq3, out192);
+  } else {
+    pv_int_pairs3(&kv.v[0][0][0], np, rq3, out192);
+  }
 }
 
 template <typename VT>

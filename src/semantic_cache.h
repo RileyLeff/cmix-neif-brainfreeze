@@ -147,6 +147,7 @@ struct State {
   uint64_t fq[1 + kG];
   uint64_t fvp[1 + kG][kK];
   double fsim[1 + kG][kK];
+  double fw_exp[1 + kG][kK];
   uint8_t fal[1 + kG][kK];
   int ghead;
   // neighbours of the current byte (fresh, then followed): byte and weight
