@@ -126,6 +126,8 @@ unsigned int Adjust(unsigned int base_p, const float* stage1, int n_stage1,
 
 // Learns from the coded bit and advances all causal state.
 void Observe(int bit);
+void OnByteBoundary();
+void ResetEpoch();
 
 // Register the per-byte state vector the head reads as an extra feature
 // block: the transformer's hidden vector (192 values) in a transformer build.

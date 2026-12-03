@@ -26,9 +26,9 @@ constexpr int kMinTitleTokens = 3;    // as zctx/zgrammar.py MIN_TITLE_TOKENS
 
 // ---- parameters (as z3_extract.py DEFAULTS) ------------------------------
 struct Params {
-  int budget = 256;        // prefix tokens per article, separator INCLUDED
+  int budget = 512;        // prefix tokens per article, separator INCLUDED
   int chunk = 64;          // token budget of ONE chunk, mention included
-  int max_mentions = 8;    // never more than this many most recent mentions
+  int max_mentions = 16;    // never more than this many most recent mentions
   int line_scan = 512;     // bound of the paragraph search per side
   int open_len = 1;        // length of the link opener (mode="link")
 };

@@ -1,3 +1,4 @@
+#include "bank_fw_prior.h"
 // Origin: fx2-cmix-transformer by Vladimir Ivanov, GPL-3.0, file cpp_infer/src/opt/glue.h.
 // Ported and modified for this entry in 2026; the changes are listed in
 // sections 3 and 4 of README.md and of the README of cmix-neif-1.0.
@@ -118,7 +119,8 @@ void rope_apply_192(float* h192, const float* sin32, const float* cos32);
 void head_softcap_softmax(float* l, float* probs);
 
 void head_plm_softcap_softmax(float* l, const float* prior, float hdot,
-                              float* probs);
+                              float* probs, float* cached_k = nullptr,
+                              float* cached_gate = nullptr);
 // f16 emit of the 205 probabilities (vcvtps2ph round-nearest-even)
 void probs_to_f16(const float* probs, uint16_t* out);
 // e2e-test helper, matches test_e2e's sanity loss term

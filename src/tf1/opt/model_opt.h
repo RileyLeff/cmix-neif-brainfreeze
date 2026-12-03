@@ -87,6 +87,7 @@ struct TransformerOpt {
   const float* last_hidden() const;
   static int hidden_size();
   const float* last_key() const;
+  const float* last_key12() const;
 
   AttnKind attn_kind() const;
 

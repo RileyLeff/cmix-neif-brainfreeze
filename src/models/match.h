@@ -16,6 +16,7 @@ class Match : public Model {
     unsigned long long* longest_match);
   const std::valarray<float>& Predict() const;
   void Perceive(int bit);
+  void StateOnlyPerceive(int bit);
   void ByteUpdate();
   unsigned char MatchByte() const { return cur_byte_; }
   unsigned char MatchLength() const { return match_length_; }

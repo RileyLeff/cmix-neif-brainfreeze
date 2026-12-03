@@ -3719,12 +3719,7 @@ Mix mmmO[4];
 
     maps1.Init(16 - (1),8);
     maps2.Init(16 - (1),8);
-    const int dccount=6;
-    dcsm.Init(28,dccount-1, &STA7[0][0] );
-    dcsm0.Init(29,dccount, &STA7[0][0] );
-    dcsm1.Init(24,2, &STA7[0][0] );
-    dcsm2.Init(27,3, &STA7[0][0] );
-    dcsmN.Init(26,3, &STA7[0][0] );
+    // pruned dcsm/dcsm0/dcsm1/dcsm2/dcsmN
 
     // Mixers      size,  shift, err, errmul
     mxA[0].Init((0x8000),  75,  8, 14);
@@ -3871,11 +3866,7 @@ void PredictorFree() {
     for (int i=0;i<3;i++) scmA[i].Free();
     maps1.Free();
     maps2.Free();
-    dcsm.Free();
-    dcsm0.Free();
-    dcsm1.Free();
-    dcsm2.Free();
-    dcsmN.Free();
+    // pruned dcsm Free
     for (int i=0;i<17;i++) mxA[i].Free();
     for (int i=0;i<6;i++) mxA1[i].Free();
     for (int i=0;i<4;i++) mxA2[i].Free();
@@ -5671,34 +5662,7 @@ GLUE_ATTR int modelPrediction() {
     // Indices computed once and handed to set().  Value-identical,
     // because no input (word0/word00/h/x.c0/worcxt*/fccxt/indirectBrByte/
     // cxtind3) is written by set().
-    const U32 dsmidx[19] = {
-        (word0*191)*256+x.c0,
-        (word0*191+worcxt.Word(1))*256+x.c0,
-        (word0*191+worcxt.Word(2))*256+x.c0,
-        (word0*191+worcxt.Word(3))*256+x.c0,
-        (word0*191+worcxt.Word(4))*256+x.c0,
-        (word00*191+indirectBrByte)*256+x.c0,
-        (word00*191+worcxt0.Word(1)+indirectBrByte)*256+x.c0,
-        (word00*191+worcxt0.Word(2)+indirectBrByte)*256+x.c0,
-        (indirectBrByte)*256+x.c0,
-        (cxtind3)*191+x.c0,
-        (h+worcxt1.Word(1))*256+x.c0,
-        (h+worcxt1.Word(2))*256+x.c0,
-        (h+worcxt1.Word(3))*256+x.c0,
-        (h+worcxt1.Word(4))*256+x.c0,
-        (h+worcxt1.Word(5))*256+x.c0,
-        (h+worcxt1.Word(6))*256+x.c0,
-        (h+worcxt.Code(1)+fccxt.cxt)*256+x.c0,
-        (h+worcxt.Code(2)+fccxt.cxt)*256+x.c0,
-        (h+worcxt.Code(3)+fccxt.cxt)*256+x.c0,
-    };
-    dcsm.set(dsmidx[0],x.y);  dcsm.set(dsmidx[1],x.y);  dcsm.set(dsmidx[2],x.y);
-    dcsm.set(dsmidx[3],x.y);  dcsm.set(dsmidx[4],x.y);
-    dcsm2.set(dsmidx[5],x.y); dcsm2.set(dsmidx[6],x.y); dcsm2.set(dsmidx[7],x.y);
-    dcsm1.set(dsmidx[8],x.y); dcsm1.set(dsmidx[9],x.y);
-    dcsm0.set(dsmidx[10],x.y); dcsm0.set(dsmidx[11],x.y); dcsm0.set(dsmidx[12],x.y);
-    dcsm0.set(dsmidx[13],x.y); dcsm0.set(dsmidx[14],x.y); dcsm0.set(dsmidx[15],x.y);
-    dcsmN.set(dsmidx[16],x.y); dcsmN.set(dsmidx[17],x.y); dcsmN.set(dsmidx[18],x.y);
+    // pruned dcsm.set()
     invariants::g_isbn_rule = (int)invariants::RuleBit2(x.c0, x.bpos);
 
     maps1.mix();
@@ -5775,11 +5739,7 @@ GLUE_ATTR int modelPrediction() {
     } else { x.mxInputs1.add(0); x.mxInputs1.add(0); }
 
     rcmA[0].mix();
-    dcsm.mix();
-    dcsm0.mix();
-    dcsm1.mix();
-    dcsm2.mix();
-    dcsmN.mix();
+    // pruned dcsm.mix()
 
     mstate=STA2[mstate][x.y];
     // Mixers
@@ -6162,11 +6122,7 @@ inline void Predictor::predict_half() {
     smNumC.Free();
     maps1.Free();
     maps2.Free();
-    dcsm.Free();
-    dcsm0.Free();
-    dcsm1.Free();
-    dcsm2.Free();
-    dcsmN.Free();
+    // pruned dcsm Free
     for (int i=0;i<3+0;i++) smA[i].Free();
     for (int i=0;i<3;i++) scmA[i].Free();
     for (int i=0;i<4;i++)  mmmO[i].Free();

@@ -1,3 +1,4 @@
+#include "bank_fw_prior.h"
 // Changes in this file: van_layer_kv(), the `gelesen` ("read") flag with its
 // early exit in step() and set_gelesen(), for rows whose output is not read;
 // and the mlp.down density threshold, which can follow the layer's neuron
@@ -435,6 +436,8 @@ struct TransformerOptImpl : ZRow {
   // the key of the last read row
   alignas(64) float sc_l2_stage[D];
   alignas(64) float sc_key[D];
+  alignas(64) float sc_l12_stage[D];
+  alignas(64) float sc_key12[D];
   alignas(64) float pre[D];   // the row buffers are in ZRow
   alignas(64) int8_t qq[D], kk[D], vv[D];
   alignas(64) uint8_t q8p[224];  // V rounded to 32
@@ -487,6 +490,8 @@ struct TransformerOptImpl : ZRow {
   alignas(64) uint8_t fw_q[256];
   alignas(64) float fw_logits[208],
                     fw_probs208[208];
+  alignas(64) float fw_prior_k[208];
+  float fw_prior_gate;
 
   // The object (0.9 MB, members aligned to 64) comes from
   // MapNull (arena_build.h): page aligned and zero-filled, so neither the
@@ -810,6 +815,7 @@ struct TransformerOptImpl : ZRow {
           r[j].read(M, r[j].x);                  // x = h for the mixer (q 2l, M.ar_q_mix[l])
         }
       }
+      if (l == 12 && !kv_last) std::memcpy(sc_l12_stage, r->x, sizeof(float) * D);
       if (kv_last && l == NL - 1) {              // unread rows: K/V of the last layer only
         van_layer(M.layer2van[l], r, n, true, t0);
         return;
@@ -963,7 +969,8 @@ struct TransformerOptImpl : ZRow {
     alignas(64) float raw[208];
     std::memcpy(raw, fw_logits, sizeof(raw));
     head_softcap_softmax(fw_logits, fw_probs208);  // fw_logits -> 15 tanh(l/15)
-    head_plm_softcap_softmax(raw, prior_f32, dot192(M.plm_w, fw_xn), fw_probs208);
+    head_plm_softcap_softmax(raw, prior_f32, dot192(M.plm_w, fw_xn), fw_probs208,
+                             fw_prior_k, &fw_prior_gate);
   }
 
   // Backward and update on the last read row's second-head prediction with
@@ -1040,13 +1047,13 @@ struct TransformerOptImpl : ZRow {
       }
       for (int k = 0; k < 8; k++) _mm256_store_ps(gxn + jc + 8 * k, a[k]);
     }
+    BankFwPriorAdd(gxn, M.plm_w, fw_probs208, fw_prior_k, fw_prior_gate, int(y));
     float m = 0.0f;
     for (int i = 0; i < D; i++) m += gxn[i] * fw_xn[i];
     m *= (1.0f / float(D));
     for (int i = 0; i < D; i++) gx[i] = fw_denom * (gxn[i] - fw_xn[i] * m);
     const double kap =
-        (1500.0e-6 + (6000.0e-6 - 1500.0e-6) / (1.0 + double(fw_t) / 8000.0))
-        ;
+        0.5 * (1500.0e-6 + (6000.0e-6 - 1500.0e-6) / (1.0 + double(fw_t) / 8000.0));
     fw_t++;
     float hsh = 0.0f;
     for (int b = 0; b < FWK; b++) {
@@ -1194,6 +1201,7 @@ struct TransformerOptImpl : ZRow {
       rms_norm_quant192(x, xn, M.unembed.s_act, q5);
     }
     std::memcpy(sc_key, sc_l2_stage, sizeof(float) * D);
+    std::memcpy(sc_key12, sc_l12_stage, sizeof(float) * D);
     {
       PSCOPE(PS_MM_UNEMB);
       qgemv_f32(M.unembed.m, q5, logits);  // rows_padded 208
@@ -1257,6 +1265,7 @@ const float* TransformerOpt::last_logits() const { return impl->logits; }
 const float* TransformerOpt::last_hidden() const { return impl->xn; }
 int TransformerOpt::hidden_size() { return D; }
 const float* TransformerOpt::last_key() const { return impl->sc_key; }
+const float* TransformerOpt::last_key12() const { return impl->sc_key12; }
 
 AttnKind TransformerOpt::attn_kind() const { return impl->kind; }
 

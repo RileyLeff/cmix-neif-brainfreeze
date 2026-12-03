@@ -387,7 +387,7 @@ void head_softcap_softmax(float* l, float* probs) {
 static_assert(208 == 208 && 208 == 208,
               "the prior head runs over 208 entries without pads");
 void head_plm_softcap_softmax(float* l, const float* prior, float hdot,
-                              float* probs) {
+                              float* probs, float* cached_k, float* cached_gate) {
   const __m256 v15 = _mm256_set1_ps(15.0f);
   // softcap: the same operations as head_softcap_softmax
   alignas(32) float a[208];
@@ -418,8 +418,19 @@ void head_plm_softcap_softmax(float* l, const float* prior, float hdot,
   const __m256 vmean =
       _mm256_set1_ps(hsum256_naive(_mm256_add_ps(cs0, cs1)) / 208.0f);
   // prior weight = softplus(hdot + softplus^-1(1)), the same in every lane
-  const __m256 vw =
-      softplus256_ps(_mm256_set1_ps(hdot + 0.5413248546129181f));
+  const __m256 hg = _mm256_set1_ps(hdot + 0.5413248546129181f);
+  const __m256 eh = exp256_ps(hg);
+  const __m256 big = _mm256_cmp_ps(hg, _mm256_set1_ps(20.0f), _CMP_GT_OQ);
+  const __m256 vw = _mm256_blendv_ps(log1p256_ps(eh), hg, big);
+  if (cached_gate) {
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 sg = _mm256_blendv_ps(_mm256_div_ps(eh, _mm256_add_ps(one, eh)), one, big);
+    *cached_gate = _mm_cvtss_f32(_mm256_castps256_ps128(sg));
+  }
+  if (cached_k) {
+    for (int i = 0; i < 208; i += 8)
+      _mm256_storeu_ps(cached_k + i, _mm256_sub_ps(_mm256_load_ps(c + i), vmean));
+  }
   __m256 vmax0 = _mm256_set1_ps(-INFINITY);
   __m256 vmax1 = vmax0;
   for (int i = 0; i < 208; i += 16) {

@@ -20,8 +20,8 @@ Mixer::Mixer(const std::valarray<float>& inputs,
     context_(context), /*max_steps_(1),*/ steps_(0),
     context_base_(inputs.size(), extra_inputs_size_)
     {
-  if (inputs_size_ != 563 &&
-      inputs_size_ != 24) {
+  if (inputs_size_ != 563 && inputs_size_ != 564 &&
+      inputs_size_ != 24 && inputs_size_ != 25) {
     msg_note(4)
 
 ;
@@ -52,23 +52,16 @@ ContextData* Mixer::GetContextData() {
   if (simd_cache_valid_ && simd_cached_ctx_ == context_)
     return simd_cached_data_;
   ContextData* data;
-  unsigned long long limit = 10000;
+  const unsigned long long limit = limit_;
   auto it = context_map_.find(context_);
   if (context_map_.size() >= limit && it == context_map_.end()) {
     data = &context_base_;
-    // data = context_map_[0xDEADBEEF].get();
-    // if (data == nullptr) {
-    //   context_map_[0xDEADBEEF] = std::unique_ptr<ContextData>(
-    //       new ContextData(inputs_.size(), extra_inputs_.size()));
-    //   data = context_map_[0xDEADBEEF].get();
-    // }
   } else {
     if (it != context_map_.end()) {
       data = &it->second;
     } else {
-      //auto [it, success] = context_map_.emplace(std::piecewise_construct, std::make_tuple(context_), std::make_tuple(inputs_.size(), extra_inputs_.size()));
-      auto [it, success] = context_map_.insert({context_, ContextData(inputs_size_, extra_inputs_size_)});
-      data = &it->second;
+      auto [ins, ok] = context_map_.insert({context_, ContextData(inputs_size_, extra_inputs_size_)});
+      data = &ins->second;
     }
   }
 

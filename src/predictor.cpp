@@ -23,6 +23,8 @@
 
  Predictor::Predictor(const std::vector<bool>& vocab) : manager_(),
     sigmoid_(100001), vocab_(vocab) {
+  bit_head::ResetEpoch();
+  final_mix::SseReset();
   wordlbl_ = word_label::Create();
   char_rate::Init(vocab);
   fxcm_neutral_input_ = sigmoid_.LogitBase(0.5f);
@@ -61,16 +63,17 @@ void Predictor::FreeFxcmRest() {
 unsigned long long Predictor::GetNumModels() {
   unsigned long long num = 0;
 
-  // models
-  num += bracket_model_->NumOutputs(); // bracket
-  num += fxcm_model_.NumOutputs();
-  num += direct_models_.size();
-  num += match_models_.size() - 0;
+  // models (keep exact 563-col base ABI; pruned slots stay neutral)
   num += 1;
-  num += indirect_ns_models_.size();
-  num += indirect_r_models_.size();
+  num += fxcm_model_.NumOutputs();
+  num += 1;
+  num += match_models_.size();
+  num += 1;
+  num += 13;
+  num += 1;
   num += byte_model_->NumOutputs();
   num += tf1_slot_->NumOutputs();
+  num += 1;
   num += 1;
   num += 1;
   num += 1;
@@ -92,12 +95,6 @@ unsigned long long Predictor::GetNumModels() {
 }
 
  void Predictor::AddBracket() {
-  bracket_model_.emplace(manager_.bit_context_, 200, 10, 100000, vocab_);
-  const Context& context = manager_.AddBracketContext(manager_.bit_context_, 256, 15);
-  direct_models_.emplace_back(context.GetContext(), manager_.bit_context_, 30, 0,
-      context.Size());
-  indirect_ns_models_.emplace_back(manager_.nonstationary_, context.GetContext(),
-      manager_.bit_context_, 300, manager_.shared_map_);
 }
 
 #include "ppmd_meta.h"
@@ -109,24 +106,11 @@ unsigned long long Predictor::GetNumModels() {
 // The word orders of the sparse contexts, one row each: {count, orders...}.
 // Static rows instead of nested vectors: same contexts in the same order.
 COLD_SIZE_ATTR  void Predictor::AddWord() {
-  float delta = 200;
-  static const unsigned int kInd[10][4] = {
-      {1, 0}, {2, 0, 1}, {1, 1}, {2, 1, 2}, {2, 1, 3},
-      {2, 2, 3}, {2, 3, 4}, {3, 1, 2, 4}, {3, 2, 3, 4}, {1, 2}};
-  for (const auto& r : kInd) {
-    const Context& context = manager_.AddSparseContext(manager_.words_, r + 1, r[0]);
-    indirect_ns_models_.emplace_back(manager_.nonstationary_, context.GetContext(),
-        manager_.bit_context_, delta, manager_.shared_map_);
-  }
   static const unsigned int kMat[5][4] = {{1, 0}, {1, 1}, {2, 1, 3}, {3, 1, 2, 3}, {2, 7, 2}};
   for (const auto& r : kMat) {
     const Context& context = manager_.AddSparseContext(manager_.words_, r + 1, r[0]);
     match_models_.emplace_back(manager_.history_, context.GetContext(),
         manager_.bit_context_, 200, 0.5, 2000000, &(manager_.longest_match_));
-    if (r[0] == 1 && r[1] == 1) {
-      indirect_r_models_.emplace_back(manager_.run_map_, context.GetContext(),
-          manager_.bit_context_, delta, manager_.shared_map_);
-    }
   }
 }
 
@@ -150,7 +134,6 @@ COLD_SIZE_ATTR  void Predictor::AddMatch() {
 }
 
  void Predictor::AddGrammarMatch() {
-  grammar_match_.emplace(manager_.bit_context_, 200, 0.5);
 }
 
 unsigned long long PredictorLayoutTagFast() {
@@ -158,10 +141,6 @@ unsigned long long PredictorLayoutTagFast() {
 }
 
  void Predictor::AddDoubleIndirect() {
-  float delta = 400;
-  indirect_ns_models_.emplace_back(manager_.nonstationary_, manager_.ind1,  manager_.bit_context_, delta, manager_.shared_map_);
-  (void)rand(); (void)rand();
-  indirect_ns_models_.emplace_back(manager_.nonstationary_, manager_.ind5,  manager_.bit_context_, delta, manager_.shared_map_);
 }
 
 unsigned int Discretize(float p) {
@@ -226,8 +205,10 @@ unsigned int Discretize(float p) {
   AddMixer(0, manager_.mx14, 0.005);
   AddMixer(0, manager_.mx15, 0.005);
   AddMixer(0, manager_.lx1_agree, 0.005);
+  mixer_0_[0].SetLimit(65536ULL);
 
   input_size = mixer_0_.size() + auxiliary_size_;
+  ++input_size;
   ++input_size;
   ++input_size;
   ++input_size;
@@ -448,6 +429,7 @@ __attribute__((noinline)) void Predictor::EndLearn(int bit) {
   if (st < 25000000ULL) { decay = 0.3f; if (st < 5000000ULL) { decay = 0.7f; if (st < 1000000ULL) decay = 1.0f; } }
   const float lr0 = 0.0003f * decay * mixer_lr::Gain(1);
   const float e = final_mix::BayLearn(g_mxs_bay, bit, lr0);
+  final_mix::SseLearn(bit);
   mixer_1_[0].E2ESetErr(e);
   mixer_1_[mix_select::kIa].E2ESetErr(e);
 }
@@ -458,7 +440,7 @@ __attribute__((noinline)) void Predictor::EndLearn(int bit) {
   KtxSelect();   // contexts of the add rows
   SemPredBit();
   unsigned int input_index = 0;
-  auto bracket_model_output = bracket_model_->Predict()[0];
+  const float bracket_model_output = 0.5f;
   layers_[0].SetInput(input_index++, bracket_model_output);
 
   const unsigned int fxcm_model_outputs = fxcm_model_.NumOutputs();
@@ -505,15 +487,10 @@ __attribute__((noinline)) void Predictor::EndLearn(int bit) {
         fxcm_neutral_input_ + id_exclude::MixDelta(c0_sh, bp_sh));
   }
 
-  for (unsigned int i = 0; i < direct_models_.size(); ++i) {
-    const std::valarray<float>& outputs = direct_models_[i].Predict();
-    for (unsigned int j = 0; j < outputs.size(); ++j) {
-      layers_[0].SetInput(input_index, outputs[j]);
-      ++input_index;
-    }
-  }
+  layers_[0].SetInput(input_index++, 0.5f);
 
-  for (unsigned int i = 0; i < match_models_.size(); ++i) {
+  for (unsigned int i = 0; i < tf1_match_base_; ++i) layers_[0].SetInput(input_index++, 0.5f);
+  for (unsigned int i = tf1_match_base_; i < match_models_.size(); ++i) {
     const std::valarray<float>& outputs = match_models_[i].Predict();
     for (unsigned int j = 0; j < outputs.size(); ++j) {
       layers_[0].SetInput(input_index, outputs[j]);
@@ -521,28 +498,11 @@ __attribute__((noinline)) void Predictor::EndLearn(int bit) {
     }
   }
 
-  if (grammar_match_->HaveExpectation()) {
-    layers_[0].SetInput(input_index, grammar_match_->Predict()[0]);
-  } else {
-    layers_[0].SetZero(input_index);
-  }
-  ++input_index;
+  layers_[0].SetZero(input_index++);
 
-  for (unsigned int i = 0; i < indirect_ns_models_.size(); ++i) {
-    const std::valarray<float>& outputs = indirect_ns_models_[i].Predict();
-    for (unsigned int j = 0; j < outputs.size(); ++j) {
-      layers_[0].SetInput(input_index, outputs[j]);
-      ++input_index;
-    }
-  }
+  for (unsigned int i = 0; i < 13; ++i) layers_[0].SetInput(input_index++, 0.5f);
 
-  for (unsigned int i = 0; i < indirect_r_models_.size(); ++i) {
-    const std::valarray<float>& outputs = indirect_r_models_[i].Predict();
-    for (unsigned int j = 0; j < outputs.size(); ++j) {
-      layers_[0].SetInput(input_index, outputs[j]);
-      ++input_index;
-    }
-  }
+  layers_[0].SetInput(input_index++, 0.5f);
   layers_[0].SetInput(input_index++, byte_model_->Predict()[0]);
 
   mxs_ppmd_ix_ = (unsigned)(input_index - 1);
@@ -584,7 +544,7 @@ __attribute__((noinline)) void Predictor::EndLearn(int bit) {
   // fast-weight steps of this hot function are calls without a branch of
   // their own, so its PGO profile entry stays valid.
   FwSetInput(input_index++);
-  SemSetInput(input_index++);
+  SemSetInput(input_index); input_index += 2;
   const bool chr_skip_mix = (byte_mixer_override >= 0);
   float p;
   if (chr_skip_mix) {
@@ -628,7 +588,7 @@ __attribute__((noinline)) void Predictor::EndLearn(int bit) {
   bitl_m1raw_ = m1raw;
   p = Sigmoid::Logistic(m1raw);
   p = sse_.Predict(p);
-  p = final_mix::SseMix(p, m1raw);
+  p = final_mix::SseMix(p, m1raw, 31 - __builtin_clz(manager_.bit_context_));
   {
     const float kEpsIsbn = 1.0f / 32.0f;
     if (invariants::g_isbn_rule) {
@@ -855,7 +815,7 @@ __attribute__((noinline)) COLD_SIZE_ATTR void Predictor::SemInit() {
   }
 }
 
-__attribute__((noinline)) void Predictor::SemByteStart(int strom_pb) {
+__attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb) {
   using namespace semantic_cache;
   semantic_cache::State& s = sem_;
   strom_pb &= 0xFF;   // the previous stream byte; recent_bytes_[0] is the last injected one behind an injection
@@ -1394,17 +1354,583 @@ __attribute__((noinline)) void Predictor::SemUtLearn(int bit) {
 // stage; each learns on its own output.  A bit the coder is already sure of
 // (P >= kSureE3 / 1000 for one value) keeps its probability, and the end
 // stage does not learn on it (cell stays -1); the top-1 path stage runs.
+
+__attribute__((noinline)) COLD_SIZE_ATTR void Predictor::Sem2Init() {
+  using namespace semantic_cache;
+  if (!sem2_) sem2_.reset(new semantic_cache::State());
+  semantic_cache::State& s = *sem2_;
+  s.key = (uint8_t*)SemTable((size_t)kN2 * kKB, false);
+  s.val = (uint8_t*)SemTable((size_t)kN2, false);
+  s.slot = (Slot*)SemTable(((size_t)kL << kB) * kM * sizeof(Slot), true);
+  s.epos = (uint32_t*)SemTable((size_t)kN2 * 4, false);
+  // Share stream history ring with sem_ (-32/-64 MiB; sem_ writes hist first on every stream byte)
+  s.hist = sem_.hist;
+  if (!s.key || !s.val || !s.slot || !s.epos || !s.hist) {
+    msg_note(553);
+    exit(1);
+  }
+  {
+    const size_t n[4] = {(size_t)kN2 * kKB, (size_t)kN2, ((size_t)kL << kB) * kM * sizeof(Slot),
+                         (size_t)kN2 * 4};
+    void* const t[4] = {s.key, s.val, s.slot, s.epos};
+    unsigned long long sum = 0;
+    for (int i = 0; i < 4; ++i) sum += n[i];
+    if (ppmd_page::raum(sum))
+      for (int i = 0; i < 4; ++i) memset(t[i], 0, n[i]);
+  }
+  uint64_t r = 0x5EC0CAC4E2ULL ^ 0x9E3779B97F4A7C15ULL;
+  for (int a = 0; a < kD; ++a)
+    for (int c = 0; c < 192; ++c) s.proj[a][c] = (SemRng(r) >> 31) ? 1 : -1;
+  for (int h = 0; h < kL * kB; ++h)
+    for (int a = 0; a < kD; ++a) s.hyp[h][a] = (SemRng(r) >> 31) ? 1 : -1;
+  for (int h = 0; h < kSkGen; ++h)
+    for (int a = 0; a < kD; ++a) s.skp[h][a] = (SemRng(r) >> 31) ? 1 : -1;
+  for (int c = 0; c < kUC4; ++c) s.u4w[c][0] = 1.0;
+  for (int c = 0; c < kUC5; ++c) s.u5w[c][0] = 1.0;
+  for (int c = 0; c < kUC6; ++c) s.u6w[c][0] = 1.0;
+  {
+    double a0 = (0.0 + 0.01) / (1.0 + 0.01), a1 = (1.0 + 0.01) / (0.0 + 0.01);
+    asm volatile("" : "+x"(a0), "+x"(a1));
+    s.l10[0] = log(a0);
+    s.l10[1] = log(a1);
+  }
+  for (int c = 0; c < 8; ++c) {
+    s.ufw[c][0] = s.ufw[c][1] = s.ufw[c][2] = 1.0 / 3.0;
+    s.ufw[c][3] = 0.0;
+    for (int i = 0; i < 4; ++i) s.ufg[c][i] = 0.0;
+  }
+}
+
+__attribute__((noinline)) void Predictor::Sem2UtByte(int topb) {
+  semantic_cache::State& s = *sem2_;
+  s.topb = topb;
+  s.htopb = topb;
+  s.wfg = 0;
+  const uint32_t a0 = s.aage[0];
+  s.gcl = a0 < 2048u ? 0 : (a0 < 1048576u ? 1 : 2);
+  const cache_hit::State& tr = treff_;
+  s.mtop = (tr.mlen > 0 && tr.mbyte == topb) ? 1 : 0;
+  s.ftop = (tr.fa == topb) ? 1 : 0;
+  s.ptop = (tr.pa == topb) ? 1 : 0;
+  const double tinv = 1000.0 / (double)semantic_cache::kTE3;
+  s.hws = 0.0;
+  for (int j = 0; j < s.nn; ++j) { s.hw[j] = exp(s.asim[j] * 4.0 * tinv); s.hws += s.hw[j]; }
+  s.n_n = s.n_f = 0;
+  s.ws_n = s.ws_f = 0.0;
+  for (int j = 0; j < s.nn; ++j) {
+    if (s.aage[j] < semantic_cache::kUAge) { ++s.n_n; s.ws_n += s.nw[j]; }
+    else { ++s.n_f; s.ws_f += s.nw[j]; }
+  }
+  s.uo1[0] = s.ws * 3 + s.gcl;
+  s.uo1[1] = (s.cls * 2 + s.agr) * 6 + s.ws * 3 + s.gcl;
+  s.uo3[0] = s.ecl;
+  s.uo3[1] = (s.cls * 2 + s.agr) * 64 + s.ecl;
+  {
+    uint64_t bm[4] = {0, 0, 0, 0};
+    for (int j = 0; j < s.nn; ++j) bm[s.nbyte[j] >> 6] |= 1ull << (s.nbyte[j] & 63);
+    int g = 0;
+    for (int w = 0; w < 4; ++w)
+      for (uint64_t bb = bm[w]; bb; bb &= bb - 1) {
+        const int c = w * 64 + __builtin_ctzll(bb);
+        s.gb[g] = (uint8_t)c;
+        s.gix[c] = (uint8_t)g;
+        ++g;
+      }
+    s.ngr = g;
+    memset(s.gm, 0, sizeof(s.gm[0]) * (size_t)g);
+    for (int j = 0; j < s.nn; ++j) {
+      double* m = s.gm[s.gix[s.nbyte[j]]];
+      m[0] += s.nw[j];
+      m[1] += s.hw[j];
+      m[j < s.nfr ? 2 : 3] += s.nw[j];
+      m[s.aage[j] < semantic_cache::kUAge ? 4 : 5] += s.nw[j];
+      m[6] += 1.0;
+    }
+  }
+}
+
+__attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb) {
+  using namespace semantic_cache;
+  strom_pb &= 0xFF;
+  if (!sem2_ || !sem2_->key) Sem2Init();
+  semantic_cache::State& s = *sem2_;
+  s.ufresh = 1;
+  if (s.pend) {
+    const uint32_t ri = (uint32_t)(s.nins & (kN2 - 1));
+    SemPut4(s.key + (size_t)ri * kKB, s.ck);
+    s.val[ri] = (uint8_t)strom_pb;
+    for (int t = 0; t < kL; ++t) {
+      Slot* sl = s.slot + (((size_t)t << kB) + s.chb[t]) * kM;
+      const int um = SemOldest(sl);
+      sl[um].e1 = (uint32_t)s.nins + 1u;
+      sl[um].s2 = s.c2;
+      sl[um].s01 = s.c01;
+    }
+    s.epos[ri] = (uint32_t)(s.spos - 1);
+    ++s.nins;
+    s.pend = false;
+  }
+  if (s.htopb >= 0) {
+    const double hit = (s.htopb == strom_pb) ? 1.0 : 0.0;
+    s.hrate += (hit - s.hrate) / 64.0;
+    s.htopb = -1;
+  }
+  const uint64_t spos = s.spos++;
+  const uint32_t ut_pos = (uint32_t)spos;
+  {
+    const int pb = strom_pb;
+    s.ws = (pb == 0x20 || pb == 0x0A || pb == '@') ? 1 : 0;
+    s.pb = pb;
+    const bool al = (pb >= 'a' && pb <= 'z') || (pb >= 'A' && pb <= 'Z') || pb >= 0x80;
+    s.wlen = al ? (s.wlen < 15 ? s.wlen + 1 : 15) : 0;
+    const int pc = (pb >= 'a' && pb <= 'z') ? 0 : (pb >= 'A' && pb <= 'Z') ? 1 : (pb >= '0' && pb <= '9') ? 2 :
+                   pb == ' ' ? 3 : pb == 10 ? 4 : pb >= 0x80 ? 5 : (pb == '[' || pb == ']' || pb == '|') ? 6 : 7;
+    const int w = s.wlen;
+    const int wl = w == 0 ? 0 : w < 3 ? 1 : w < 5 ? 2 : w < 7 ? 3 : w < 9 ? 4 : w < 11 ? 5 : w < 14 ? 6 : 7;
+    s.ecl = pc * 8 + wl;
+  }
+  if (spos > 0) {
+    const uint8_t pb = (uint8_t)strom_pb;
+    // s.hist is shared with sem_ which already stored pb at (spos - 1)
+    for (int g = 0; g <= kG; ++g) {
+      if (s.fn[g] <= 0) continue;
+      const uint64_t t = spos - s.fq[g];
+      if (t > (uint64_t)kWtMax) { s.fn[g] = 0; continue; }
+      for (int j = 0; j < s.fn[g]; ++j)
+        if (s.fal[g][j] && s.hist[(s.fvp[g][j] + t - 1) & (kHist - 1)] != pb) s.fal[g][j] = 0;
+    }
+  }
+  s.nh[spos & 4095] = (uint32_t)s.nins;
+  s.nn = 0;
+  s.cell = -1;
+  if (!(manager_.tf1_gate_ctx1 == 0 && tf1_slot_->KtxLive())) {
+    for (int g = 0; g <= kG; ++g) s.fn[g] = 0;
+    return;
+  }
+  const float* t = &tf1_slot_->BytePredict()[0];
+  const int t1 = treff_.a1;
+  double sum = 0.0, rest = 0.0;
+  for (int i = 0; i < 256; ++i) { sum += (double)t[i]; if (i != t1) rest += (double)t[i]; }
+  if (!(sum > 0.0)) return;
+  const float cmiss = rest > 0.0 ? (float)(-semantic_cache::Log2(rest / sum)) : 64.0f;
+  const double p1 = 1.0 - exp2(-(double)cmiss);
+  const bool q_ok = p1 < (double)kQpE3 / 1000.0;
+  const bool s_ok = p1 < (double)kSpE3 / 1000.0;
+  if (!q_ok && !s_ok) return;
+  const float* x = tf1_engine_->LastKey12();
+  if (!x) return;
+  float xc[192];
+  {
+    const bool kc_ok = p1 < (double)kCalqE3 / 1000.0;
+    if (kc_ok && s.kcnt < kCen) {
+      for (int c = 0; c < 192; ++c) s.kmu[c] += (double)x[c];
+      ++s.kcnt;
+    }
+    const double inv = s.kcnt ? 1.0 / (double)s.kcnt : 0.0;
+    if (s.kcnt < kCen) {
+      for (int c = 0; c < 192; ++c) xc[c] = x[c] - (float)(s.kmu[c] * inv);
+    } else {
+      if (!s.kmf) {
+        for (int c = 0; c < 192; ++c) s.kmuf[c] = (float)(s.kmu[c] * inv);
+        s.kmf = 1;
+      }
+      for (int c = 0; c < 192; ++c) xc[c] = x[c] - s.kmuf[c];
+    }
+    x = xc;
+  }
+  alignas(32) int8_t q[192];
+  {
+    float m = 0.0f;
+    for (int c = 0; c < 192; ++c) { const float a = fabsf(x[c]); if (a > m) m = a; }
+    const __m256 rv = _mm256_set1_ps(m > 0.0f ? 127.0f / m : 1.0f);
+    const __m256 hi = _mm256_set1_ps(127.0f), lo = _mm256_set1_ps(-127.0f);
+    const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    for (int c = 0; c < 192; c += 32) {
+      __m256i v[4];
+      for (int i = 0; i < 4; ++i)
+        v[i] = _mm256_cvtps_epi32(_mm256_max_ps(_mm256_min_ps(_mm256_mul_ps(_mm256_loadu_ps(x + c + 8 * i), rv), hi), lo));
+      const __m256i b = _mm256_packs_epi16(_mm256_packs_epi32(v[0], v[1]), _mm256_packs_epi32(v[2], v[3]));
+      _mm256_store_si256((__m256i*)(q + c), _mm256_permutevar8x32_epi32(b, perm));
+    }
+  }
+  int32_t y[kD];
+  SemDotPm1<192>(&s.proj[0][0], kD, q, y);
+  int32_t ym = 0;
+  for (int a = 0; a < kD; ++a) {
+    const int32_t av = y[a] < 0 ? -y[a] : y[a];
+    if (av > ym) ym = av;
+  }
+  uint32_t n2 = 0;
+  {
+    const uint64_t mr = ym > 0 ? ((((uint64_t)1) << 37) + (uint64_t)ym - 1) / (uint64_t)ym : 0;
+    for (int a = 0; a < kD; ++a) {
+      const uint32_t u = (uint32_t)(y[a] < 0 ? -y[a] : y[a]) * 127u;
+      const int32_t m = (int32_t)(((uint64_t)u * mr) >> 37);
+      const int32_t v = y[a] < 0 ? -m : m;
+      s.ck[a] = (int8_t)v;
+      n2 += (uint32_t)(v * v);
+    }
+  }
+  size_t bix[kL * kProbe2];
+  {
+    const uint32_t part = (uint32_t)((((uint64_t)strom_pb + 1u) * 0x9E3779B97F4A7C15ull) >> (64 - kB));
+    int32_t dh[kL * kB];
+    SemDotPm1<kD>(&s.hyp[0][0], kL * kB, s.ck, dh);
+    for (int tb = 0; tb < kL; ++tb) {
+      uint32_t h = 0;
+      int32_t ad[kB];
+      for (int j = 0; j < kB; ++j) {
+        const int32_t d = dh[tb * kB + j];
+        h = (h << 1) | (d > 0 ? 1u : 0u);
+        ad[kB - 1 - j] = d < 0 ? -d : d;
+      }
+      h ^= part;
+      s.chb[tb] = h;
+      int ord[kB];
+      for (int pp = 0; pp < kB; ++pp) {
+        int j = pp;
+        while (j > 0 && ad[ord[j - 1]] > ad[pp]) { ord[j] = ord[j - 1]; --j; }
+        ord[j] = pp;
+      }
+      bix[tb * kProbe2] = ((size_t)tb << kB) + h;
+      for (int fl = 1; fl < kProbe2; ++fl) bix[tb * kProbe2 + fl] = ((size_t)tb << kB) + (h ^ (1u << ord[fl - 1]));
+    }
+  }
+  if (q_ok)
+    for (int tp = 0; tp < kPf; ++tp) SemPfBucket(s.slot + bix[tp] * kM);
+  uint64_t q01 = 0;
+  uint32_t q2 = 0;
+  {
+    int32_t dk[kSk];
+    SemDotPm1<kD>(&s.skp[0][0], kSk, s.ck, dk);
+    for (int j = 0; j < kSk; ++j) {
+      if (dk[j] > 0) {
+        if (j < 64) q01 |= 1ull << j; else q2 |= 1u << (j - 64);
+      }
+    }
+  }
+  s.c01 = q01;
+  s.c2 = q2;
+  s.pend = s_ok;
+  if (!q_ok) return;
+  constexpr int kNB = kL * kProbe2;
+  const uint64_t oldest = s.nins > kN2 ? s.nins - kN2 : 0;
+  const uint64_t enear = spos + 1 >= (uint64_t)kGap ? s.nh[(spos + 1 - kGap) & 4095] : 0;
+  int nc = 0;
+  int cnt[kSk + 2];
+  for (int h = 0; h < kSk + 2; ++h) cnt[h] = 0;
+  for (int tp = 0; tp < kNB; ++tp) {
+    if (tp + kPf < kNB) SemPfBucket(s.slot + bix[tp + kPf] * kM);
+    const Slot* sl = s.slot + bix[tp] * kM;
+    for (int u = 0; u < kM; ++u) {
+      const uint32_t e1 = sl[u].e1;
+      if (e1 == 0u || (uint64_t)(e1 - 1u) < oldest) continue;
+      if ((uint64_t)(e1 - 1u) >= enear) continue;
+      const int hm = __builtin_popcountll(q01 ^ sl[u].s01) + __builtin_popcount(q2 ^ sl[u].s2);
+      s.cand_hm[nc] = (uint8_t)hm;
+      s.cand_e[nc] = e1 - 1u;
+      ++cnt[hm + 1];
+      ++nc;
+    }
+  }
+  for (int h = 1; h < kSk + 2; ++h) cnt[h] += cnt[h - 1];
+  for (int i = 0; i < nc; ++i) s.ord_e[cnt[s.cand_hm[i]]++] = s.cand_e[i];
+  int npre = 0;
+  uint32_t pid[kPre2];
+  {
+    if (++s.dstamp == 0) {
+      for (int x = 0; x < kDedup; ++x) s.dst[x] = 0;
+      s.dstamp = 1;
+    }
+    const uint32_t st = s.dstamp;
+    const int nall = cnt[kSk];
+    for (int i = 0; i < nall && npre < kPre2; ++i) {
+      const uint32_t e = s.ord_e[i];
+      for (uint32_t x = (e * 0x9E3779B1u) >> (32 - kDedupLog);; x = (x + 1) & (kDedup - 1)) {
+        if (s.dst[x] != st) {
+          s.dst[x] = st;
+          s.dke[x] = e;
+          pid[npre++] = e;
+          __builtin_prefetch(s.key + (size_t)(e & (kN2 - 1)) * kKB);
+          break;
+        }
+        if (s.dke[x] == e) break;
+      }
+    }
+  }
+  int nk = 0;
+  uint32_t kid[kK];
+  double ks[kK];
+  const double qn = n2 > 0 ? 1.0 / sqrt((double)n2) : 0.0;
+  __m256i cev[2], cov[2], aev[2], aov[2];
+  {
+    alignas(32) int8_t ce[kKB], co[kKB];
+    for (int c = 0; c < kKB; ++c) { ce[c] = s.ck[2 * c]; co[c] = s.ck[2 * c + 1]; }
+    for (int v = 0; v < 2; ++v) {
+      cev[v] = _mm256_load_si256((const __m256i*)(ce + 32 * v));
+      cov[v] = _mm256_load_si256((const __m256i*)(co + 32 * v));
+      aev[v] = _mm256_abs_epi8(cev[v]);
+      aov[v] = _mm256_abs_epi8(cov[v]);
+    }
+  }
+  const __m256i m0f = _mm256_set1_epi8(0x0F), m08 = _mm256_set1_epi8(8), one16 = _mm256_set1_epi16(1);
+  for (int a = 0; a < npre; ++a) {
+    const uint32_t ri = pid[a] & (kN2 - 1);
+    const uint8_t* kk = s.key + (size_t)ri * kKB;
+    __m256i da = _mm256_setzero_si256(), na = _mm256_setzero_si256();
+    for (int v = 0; v < 2; ++v) {
+      const __m256i x = _mm256_loadu_si256((const __m256i*)(kk + 32 * v));
+      const __m256i lo = _mm256_sub_epi8(_mm256_xor_si256(_mm256_and_si256(x, m0f), m08), m08);
+      const __m256i hi = _mm256_sub_epi8(_mm256_xor_si256(_mm256_and_si256(_mm256_srli_epi16(x, 4), m0f), m08), m08);
+      da = _mm256_add_epi16(da, _mm256_maddubs_epi16(aev[v], _mm256_sign_epi8(lo, cev[v])));
+      da = _mm256_add_epi16(da, _mm256_maddubs_epi16(aov[v], _mm256_sign_epi8(hi, cov[v])));
+      const __m256i al = _mm256_abs_epi8(lo), ah = _mm256_abs_epi8(hi);
+      na = _mm256_add_epi16(na, _mm256_maddubs_epi16(al, al));
+      na = _mm256_add_epi16(na, _mm256_maddubs_epi16(ah, ah));
+    }
+    const __m256i t = _mm256_hadd_epi32(_mm256_madd_epi16(da, one16), _mm256_madd_epi16(na, one16));
+    const __m128i u = _mm_add_epi32(_mm256_castsi256_si128(t), _mm256_extracti128_si256(t, 1));
+    const __m128i w = _mm_hadd_epi32(u, u);
+    const int32_t d = _mm_cvtsi128_si32(w);
+    const uint32_t kn2 = (uint32_t)_mm_extract_epi32(w, 1);
+    const double sim = kn2 > 0 ? d * qn / sqrt((double)kn2) : 0.0;
+    if (nk < kK || sim > ks[nk - 1]) {
+      int j = nk < kK ? nk++ : kK - 1;
+      while (j > 0 && ks[j - 1] < sim) { ks[j] = ks[j - 1]; kid[j] = kid[j - 1]; --j; }
+      ks[j] = sim;
+      kid[j] = ri;
+    }
+  }
+  const bool ngen = !(p1 < (double)kGqE3 / 1000.0);
+  if (!ngen) {
+    if (s.fn[0] > 0) {
+      s.ghead = s.ghead % kG + 1;
+      const int g = s.ghead;
+      s.fn[g] = s.fn[0];
+      s.fq[g] = s.fq[0];
+      for (int j = 0; j < s.fn[0]; ++j) { s.fvp[g][j] = s.fvp[0][j]; s.fsim[g][j] = s.fsim[0][j]; s.fal[g][j] = s.fal[0][j]; }
+    }
+    s.fn[0] = nk;
+    s.fq[0] = spos;
+    for (int j = 0; j < nk; ++j) {
+      s.fvp[0][j] = (uint64_t)s.epos[kid[j]];
+      s.fsim[0][j] = ks[j];
+      s.fal[0][j] = (spos - s.fvp[0][j]) + (uint64_t)kWtMax < kHist ? 1 : 0;
+    }
+  }
+  int gl[kG], ngl = 0;
+  if (ngen && s.fn[0] > 0) gl[ngl++] = 0;
+  for (int gi = 0; ngl < kG; ++gi) gl[ngl++] = (s.ghead - 1 - gi + kG) % kG + 1;
+  bool anyf = false;
+  for (int gi = 0; gi < kG; ++gi) if (s.fn[gl[gi]] > 0) anyf = true;
+  if (nk == 0 && !anyf) return;
+  const double tinv = 1000.0 / (double)kTE3;
+  double acc[256];
+  int used[kNb], nu = 0;
+  uint8_t has[256] = {};
+  s.wsum = 0.0;
+  int nb = 0;
+  for (int j = 0; j < nk; ++j) {
+    const int c = s.val[kid[j]];
+    const double w = exp((ks[j] - ks[0]) * tinv);
+    s.nbyte[nb] = (uint8_t)c;
+    s.nw[nb] = w;
+    s.asim[nb] = ks[j] - ks[0];
+    s.aage[nb] = ut_pos - s.epos[kid[j]];
+    ++nb;
+    s.wsum += w;
+    if (has[c]) acc[c] += w;
+    else { has[c] = 1; used[nu++] = c; acc[c] = w; }
+  }
+  double smax0 = nk > 0 ? ks[0] : 0.0;
+  bool smset = nk > 0;
+  s.nfr = nb;
+  for (int gi = 0; gi < kG; ++gi) {
+    const int g = gl[gi];
+    if (s.fn[g] <= 0) continue;
+    if (!smset) { smax0 = s.fsim[g][0]; smset = true; }
+    const uint64_t t = spos - s.fq[g];
+    for (int j = 0; j < s.fn[g]; ++j) {
+      if (!s.fal[g][j] || s.fvp[g][j] + t >= spos) continue;
+      const int c = s.hist[(s.fvp[g][j] + t) & (kHist - 1)];
+      const double w = exp((s.fsim[g][j] - s.fsim[g][0]) * tinv);
+      s.nbyte[nb] = (uint8_t)c;
+      s.nw[nb] = w;
+      s.asim[nb] = s.fsim[g][j] - s.fsim[g][0];
+      s.aage[nb] = (uint32_t)(s.fq[g] - s.fvp[g][j]);
+      ++nb;
+      s.wsum += w;
+      if (has[c]) acc[c] += w;
+      else { has[c] = 1; used[nu++] = c; acc[c] = w; }
+    }
+  }
+  if (nb == 0) return;
+  s.nn = nb;
+  int topb = used[0];
+  for (int u = 1; u < nu; ++u) {
+    const int c = used[u];
+    if (acc[c] > acc[topb] || (acc[c] == acc[topb] && c < topb)) topb = c;
+  }
+  s.cls = smax0 < (double)kC1E3 / 1000.0 ? 1 : (smax0 < (double)kC2E3 / 1000.0 ? 2 : 3);
+  s.agr = (topb == t1) ? 1 : 0;
+  {
+    const double sm = (smax0 - 0.9) * 10.0;
+    s.b_smax = (float)(sm > 1.0 ? 1.0 : (sm < -1.0 ? -1.0 : sm));
+  }
+  Sem2UtByte(topb);
+}
+
+__attribute__((noinline)) uint32_t Predictor::Sem2UtCorrect(uint32_t p32) {
+  using namespace semantic_cache;
+  semantic_cache::State& s = *sem2_;
+  const unsigned int ctx = manager_.bit_context_;
+  const int k = 31 - __builtin_clz(ctx | 1u);
+  double* f = s.uf;
+  const double conf = s.rc;
+  const double xk = s.rx;
+  const bool info = conf > 0.0;
+  f[0] = SemClamp(log((double)p32 / (4294967296.0 - (double)p32)), 30.0);
+  f[1] = xk;
+  f[2] = 1.0;
+  f[3] = xk * conf;
+  f[4] = SemClamp(SemUtLogitP((double)tf1_slot_output), 30.0);
+  f[5] = SemClamp(SemUtLogitP((double)fw_slot_output), 30.0);
+  f[6] = SemClamp((double)layers_[0].Inputs()[mxs_ppmd_ix_], 30.0);
+  f[7] = SemClamp((double)adepth_.f[2], 30.0);
+  {
+    f[8] = SemUtReadM(s.rm[1], s.hws);
+    f[9] = SemUtReadC((int)s.rm[6][0], (int)s.rm[6][1], s.nn);
+    {
+      const unsigned int c = 0x100u | s.nbyte[0];
+      f[10] = ((c >> (8 - k)) != ctx) ? 0.0 : s.l10[(c >> (7 - k)) & 1u];
+    }
+    f[11] = xk;
+    f[12] = s.n_n ? SemUtReadM(s.rm[4], s.ws_n) : 0.0;
+    f[13] = s.n_f ? SemUtReadM(s.rm[5], s.ws_f) : 0.0;
+  }
+  {
+    const unsigned int tb = (unsigned int)s.topb;
+    const double vote = ((((0x100u | tb) >> (8 - k))) == ctx) ? (((tb >> (7 - k)) & 1u) ? 1.0 : -1.0) : 0.0;
+    f[14] = vote * (double)s.mtop;
+    f[15] = vote * (double)s.ftop;
+    f[16] = vote * (double)s.ptop;
+  }
+  f[17] = info ? xk * (s.hrate - 0.4) : 0.0;
+  {
+    const int nf = s.nfr, ng = s.nn - s.nfr;
+    if (!s.wfg) {
+      double wf = 0.0, wg = 0.0;
+      for (int j = 0; j < nf; ++j) wf += s.nw[j];
+      for (int j = nf; j < s.nn; ++j) wg += s.nw[j];
+      s.wf = wf;
+      s.wg = wg;
+      s.wfg = 1;
+    }
+    f[18] = nf > 0 ? SemUtReadM(s.rm[2], s.wf) : 0.0;
+    f[19] = ng > 0 ? SemUtReadM(s.rm[3], s.wg) : 0.0;
+  }
+  const int c1 = k * 48 + s.uo1[info], c2 = k * 256 + s.pb, c3 = k * 512 + s.uo3[info];
+  double z1 = 0.0, z2 = 0.0, z3 = 0.0;
+  for (int i = 0; i < kUIn; ++i) { z1 += s.u4w[c1][i] * f[i]; z2 += s.u5w[c2][i] * f[i]; z3 += s.u6w[c3][i] * f[i]; }
+  s.uz[0] = SemClamp(z1, 30.0);
+  s.uz[1] = SemClamp(z2, 30.0);
+  s.uz[2] = SemClamp(z3, 30.0);
+  s.uc[0] = c1;
+  s.uc[1] = c2;
+  s.uc[2] = c3;
+  const double* fw = s.ufw[k];
+  s.ufz = SemClamp(fw[0] * s.uz[0] + fw[1] * s.uz[1] + fw[2] * s.uz[2] + fw[3], 30.0);
+  s.cell = k;
+  s.ufe = exp(-s.ufz);
+  double v = floor(1.0 / (1.0 + s.ufe) * 4294967296.0 + 0.5);
+  if (v < 1.0) v = 1.0;
+  if (v > 4294967295.0) v = 4294967295.0;
+  return (uint32_t)v;
+}
+
+__attribute__((noinline)) void Predictor::Sem2UtLearn(int bit) {
+  using namespace semantic_cache;
+  if (!sem2_) return;
+  semantic_cache::State& s = *sem2_;
+  if (s.cell < 0) return;
+  const double lr = (double)kLrE6 * 1e-6;
+  SemUtStep(s.u4w[s.uc[0]], s.u4g[s.uc[0]], s.uf, kUIn, s.uz[0], bit, lr);
+  SemUtStep(s.u5w[s.uc[1]], s.u5g[s.uc[1]], s.uf, kUIn, s.uz[1], bit, lr);
+  SemUtStep(s.u6w[s.uc[2]], s.u6g[s.uc[2]], s.uf, kUIn, s.uz[2], bit, lr);
+  {
+    const double ff[4] = {s.uz[0], s.uz[1], s.uz[2], 1.0};
+    SemUtStepE(s.ufw[s.cell], s.ufg[s.cell], ff, 4, s.ufe, bit, lr * 0.2);
+  }
+  s.cell = -1;
+}
+
+__attribute__((noinline)) void Predictor::Sem2PredBit() {
+  if (!sem2_) return;
+  semantic_cache::State& s = *sem2_;
+  s.ux = 0.0;
+  if (manager_.bit_context_ == 1u) {
+    s.uact = s.ufresh;
+    s.ufresh = 0;
+  }
+  s.rok = 0;
+  s.rx = s.rc = 0.0;
+  if (s.nn > 0) {
+    const unsigned int ctx = manager_.bit_context_;
+    const int k = 31 - __builtin_clz(ctx | 1u);
+    double g[2][8] = {};
+    for (int i = 0; i < s.ngr; ++i) {
+      const unsigned int c = 0x100u | s.gb[i];
+      if ((c >> (8 - k)) != ctx) continue;
+      double* t = g[(c >> (7 - k)) & 1u];
+      for (int r = 0; r < 8; ++r) t[r] += s.gm[i][r];
+    }
+    for (int r = 0; r < 8; ++r) {
+      s.rm[r][0] = g[0][r];
+      s.rm[r][1] = g[1][r];
+    }
+    const double m0 = g[0][0], m1 = g[1][0];
+    if ((m0 + m1) > 0.0) {
+      s.rok = 1;
+      s.rx = log((m1 / s.wsum + 0.01) / (m0 / s.wsum + 0.01));
+      s.rc = (m0 + m1) / s.wsum;
+    }
+    if (s.uact) {
+      s.ux = s.rx;
+      const int info = s.rc > 0.0;
+      const int c1 = k * 48 + s.uo1[info], c2 = k * 256 + s.pb, c3 = k * 512 + s.uo3[info];
+      SemPfRow(s.u4w[c1]);
+      SemPfRow(s.u4g[c1]);
+      SemPfRow(s.u5w[c2]);
+      SemPfRow(s.u5g[c2]);
+      SemPfRow(s.u6w[c3]);
+      SemPfRow(s.u6g[c3]);
+    }
+  }
+}
+
+__attribute__((noinline)) void Predictor::SemByteStart(int strom_pb) {
+  Sem1ByteStart(strom_pb);
+  Sem2ByteStart(strom_pb);
+}
+
 __attribute__((noinline)) uint32_t Predictor::SemCorrect(uint32_t p32) {
   semantic_cache::State& s = sem_;
   s.cell = -1;
   constexpr uint32_t kSure = (uint32_t)((1000 - semantic_cache::kSureE3) * 4294967.296);
   const bool sure = p32 <= kSure || p32 >= 4294967295u - kSure;
-  const uint32_t pu = (s.nn == 0 || sure) ? p32 : SemUtCorrect(p32);
+  uint32_t pu = (s.nn == 0 || sure) ? p32 : SemUtCorrect(p32);
+  if (sem2_) {
+    semantic_cache::State& t = *sem2_;
+    t.cell = -1;
+    const bool sure2 = pu <= kSure || pu >= 4294967295u - kSure;
+    pu = (t.nn == 0 || sure2) ? pu : Sem2UtCorrect(pu);
+  }
   return TreffCorrect(pu);
 }
 
 __attribute__((noinline)) void Predictor::SemLearn(int bit) {
   SemUtLearn(bit);
+  Sem2UtLearn(bit);
   TreffLearn(bit);
 }
 
@@ -1414,6 +1940,7 @@ __attribute__((noinline)) void Predictor::SemLearn(int bit) {
 // neighbours, on a byte injected behind the stream byte (observed without
 // coding) and without a consistent neighbour
 __attribute__((noinline)) void Predictor::SemPredBit() {
+  Sem2PredBit();
   semantic_cache::State& s = sem_;
   s.ux = 0.0;
   if (manager_.bit_context_ == 1u) {   // first bit of a byte
@@ -1466,10 +1993,13 @@ __attribute__((noinline)) void Predictor::SemPredBit() {
 __attribute__((noinline)) void Predictor::SemSetInput(unsigned int i) {
   sem_index_ = i;
   layers_[0].SetStretchedInput(i, (float)sem_.ux);
+  layers_[0].SetStretchedInput(i + 1, sem2_ ? (float)sem2_->ux : 0.0f);
 }
 __attribute__((noinline)) void Predictor::SemSetStage1() {
-  layers_[1].SetStretchedInput(mixer_0_.size() + auxiliary_size_ + 1 + (4 ? 1 : 0)
-                               , layers_[0].Inputs()[sem_index_]);
+  layers_[1].SetStretchedInput(mixer_0_.size() + auxiliary_size_ + 2,
+                               layers_[0].Inputs()[sem_index_]);
+  layers_[1].SetStretchedInput(mixer_0_.size() + auxiliary_size_ + 3,
+                               layers_[0].Inputs()[sem_index_ + 1]);
 }
 
 namespace {
@@ -1668,12 +2198,13 @@ void Predictor::E2EGrad(int bit) {
  void Predictor::Perceive(int bit) {
   word_label::Perceive(wordlbl_, bit);
   pagectx::surprise.AddBit(last_p16_, bit, manager_.bit_context_ >= 128);
-  bracket_model_->Perceive(bit);
+  /* pruned bracket_model_->Perceive(bit) */
 
   for (unsigned int i = 0; i < direct_models_.size(); ++i) {
     direct_models_[i].Perceive(bit);
   }
-  for (unsigned int i = 0; i < match_models_.size(); ++i) {
+  for (unsigned int i = 0; i < tf1_match_base_; ++i) match_models_[i].StateOnlyPerceive(bit);
+  for (unsigned int i = tf1_match_base_; i < match_models_.size(); ++i) {
     match_models_[i].Perceive(bit);
   }
   for (unsigned int i = 0; i < indirect_ns_models_.size(); ++i) {
@@ -1682,7 +2213,7 @@ void Predictor::E2EGrad(int bit) {
   for (unsigned int i = 0; i < indirect_r_models_.size(); ++i) {
     indirect_r_models_[i].Perceive(bit);
   }
-  grammar_match_->Perceive(bit);
+  /* pruned grammar_match_->Perceive(bit) */
   {}
   byte_model_->Perceive(bit);
   tf1_slot_->Perceive(bit);
@@ -1725,7 +2256,7 @@ void Predictor::E2EGrad(int bit) {
     // ISBN state; the rule of the next byte reads it.
     invariants::isbn2.Byte(manager_.bit_context_ & 0xFFu);
     invariants::umr.Byte(manager_.bit_context_ & 0xFFu);   // Conversion rule
-    bracket_model_->ByteUpdate();
+    /* pruned bracket_model_->ByteUpdate() */
 
     for (unsigned int i = 0; i < direct_models_.size(); ++i) {
       direct_models_[i].ByteUpdate();
@@ -1740,7 +2271,7 @@ void Predictor::E2EGrad(int bit) {
     for (unsigned int i = 0; i < indirect_r_models_.size(); ++i) {
       indirect_r_models_[i].ByteUpdate();
     }
-    grammar_match_->ByteUpdate();
+    /* pruned grammar_match_->ByteUpdate() */
     byte_model_->ByteUpdate();
     if (tf1_prior_writer_) {
       const std::valarray<float>& tf1_pp = byte_model_->BytePredict();
@@ -1784,7 +2315,7 @@ void Predictor::E2EGrad(int bit) {
   FwPredictBit();
   MlPath(byte_update);   // path state of the next bit (selector of the add rows)
   fxcm_model_.Perceive(bit);
-  if (byte_update)manager_.bit_context_ = 1;
+  if (byte_update) { bit_head::OnByteBoundary(); manager_.bit_context_ = 1; }
 }
 
  void Predictor::ObserveKnownBit(int bit) {
@@ -1797,14 +2328,14 @@ void Predictor::ObserveTfOnlyByte(unsigned int byte) {
 }
 
 void Predictor::Pretrain(int bit) {
-  bracket_model_->Predict();
+  /* pruned bracket_model_->Predict() */
   fxcm_model_.PredictHalf();
   fxcm_model_.Predict();
 
   for (unsigned int i = 0; i < direct_models_.size(); ++i) {
     direct_models_[i].Predict();
   }
-  for (unsigned int i = 0; i < match_models_.size(); ++i) {
+  for (unsigned int i = tf1_match_base_; i < match_models_.size(); ++i) {
     match_models_[i].Predict();
   }
   for (unsigned int i = 0; i < indirect_ns_models_.size(); ++i) {
@@ -1813,15 +2344,16 @@ void Predictor::Pretrain(int bit) {
   for (unsigned int i = 0; i < indirect_r_models_.size(); ++i) {
     indirect_r_models_[i].Predict();
   }
-  grammar_match_->Predict();
+  /* pruned grammar_match_->Predict() */
 
-  bracket_model_->Perceive(bit);
+  /* pruned bracket_model_->Perceive(bit) */
   fxcm_model_.Perceive(bit);
 
   for (unsigned int i = 0; i < direct_models_.size(); ++i) {
     direct_models_[i].Perceive(bit);
   }
-  for (unsigned int i = 0; i < match_models_.size(); ++i) {
+  for (unsigned int i = 0; i < tf1_match_base_; ++i) match_models_[i].StateOnlyPerceive(bit);
+  for (unsigned int i = tf1_match_base_; i < match_models_.size(); ++i) {
     match_models_[i].Perceive(bit);
   }
   for (unsigned int i = 0; i < indirect_ns_models_.size(); ++i) {
@@ -1830,13 +2362,13 @@ void Predictor::Pretrain(int bit) {
   for (unsigned int i = 0; i < indirect_r_models_.size(); ++i) {
     indirect_r_models_[i].Perceive(bit);
   }
-  grammar_match_->Perceive(bit);
+  /* pruned grammar_match_->Perceive(bit) */
 
   bool byte_update = false;
   if (manager_.bit_context_ >= 128) byte_update = true;
   manager_.UpdateContexts(bit);
   if (byte_update) {
-    bracket_model_->ByteUpdate();
+    /* pruned bracket_model_->ByteUpdate() */
 
     for (unsigned int i = 0; i < direct_models_.size(); ++i) {
       direct_models_[i].ByteUpdate();
@@ -1850,7 +2382,7 @@ void Predictor::Pretrain(int bit) {
     for (unsigned int i = 0; i < indirect_r_models_.size(); ++i) {
       indirect_r_models_[i].ByteUpdate();
     }
-    grammar_match_->ByteUpdate();
+    /* pruned grammar_match_->ByteUpdate() */
     manager_.bit_context_ = 1;
   }
 }

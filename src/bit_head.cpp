@@ -34,6 +34,9 @@
 #include "bit_head_weights.h"
 
 namespace bit_head {
+static unsigned long long g_hid_epoch = 1;
+void OnByteBoundary() { ++g_hid_epoch; }
+void ResetEpoch() { g_hid_epoch = 1; }
 namespace {
 
 // Logit-space normaliser.  Same constant as the reference head: it only has
@@ -966,12 +969,9 @@ unsigned int Adjust(unsigned int base_p, const float* stage1, int n_stage1,
              tf_gate::ctx.pages >= (unsigned int)143227) {
     s.trig = s.i + 1;
   }
-  if (s.trig != 0 && s.nbuf == 0) s.NextSlot();
-
-  // Sequence reset, as in the reference head: the recurrent state is zeroed
-  // at the start of every window of seq bits (seq == 0 would mean never).
-  if (s.seq > 0 && (s.tbptt ? (s.nbuf == 0)
-                            : ((s.i % (unsigned long long)s.seq) == 0))) {
+  // state carry: reset recurrent state only on slot switch
+  if (s.trig != 0 && s.nbuf == 0) {
+    s.NextSlot();
     for (int r = 0; r < s.cells; ++r) { s.h[r] = 0.0f; s.c[r] = 0.0f; }
   }
   // Remember the state the window starts from: the h_prev / c_prev of step 0
@@ -1034,7 +1034,7 @@ unsigned int Adjust(unsigned int base_p, const float* stage1, int n_stage1,
   // 1.4 with it).
   if (s.aux_hid != nullptr) {
     if (s.hid_proj) {
-      const unsigned long long b = s.i >> 3;
+      const unsigned long long b = g_hid_epoch;
       if (b != s.hid_byte) {
         s.hid_byte = b;
         for (int r = 0; r < Head::nhid; ++r) {

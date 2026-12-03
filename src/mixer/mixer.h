@@ -64,6 +64,8 @@ class Mixer {
   unsigned long long Steps() const { return steps_; }
   unsigned long long MetalrSteps() const { return steps_; }
   void MetalrSteps0() { steps_ = 0; }
+  void SetLimit(unsigned long long lim) { limit_ = lim; }
+  size_t NumRows() const { return context_map_.size(); }
 
  private:
   ContextData* GetContextData();
@@ -88,6 +90,7 @@ class Mixer {
   unsigned short mixw_lines_ = 0;
   unsigned short mixw_xlines_ = 0;
   unsigned short mixw_full_ = 0;
+  unsigned long long limit_ = 10000;
 };
 
 void MixBankMain(Mixer* m, unsigned int count, float* out);

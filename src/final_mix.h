@@ -37,7 +37,9 @@ float BayMix(Bay& b, float zrow, const float* s4);
 // 1000) and of the posterior (fixed share alpha).
 float BayLearn(Bay& b, int bit, float lr0);
 // sigma(a st(p_sse) + (1 - a) m1raw), a = 0.4.
-float SseMix(float p_sse, float m1raw);
+float SseMix(float p_sse, float m1raw, int bitpos);
+void SseLearn(int bit);
+void SseReset();
 
 }  // namespace final_mix
 

@@ -4,6 +4,7 @@
 // decoder.
 #include "final_mix.h"
 #include <math.h>
+#include <string.h>
 
 namespace final_mix {
 
@@ -37,11 +38,36 @@ __attribute__((noinline)) float BayLearn(Bay& b, int bit, float lr0) {
   return e;
 }
 
-__attribute__((noinline)) float SseMix(float p_sse, float m1raw) {
-  const double a = (double)400 * 1e-3;
+struct SseGate {
+  float delta[8];
+  float p, d;
+  unsigned int ix;
+};
+static SseGate sseg;
+static_assert(sizeof(SseGate) == 44, "scalar state accounting");
+
+__attribute__((noinline)) void SseReset() {
+  memset(&sseg, 0, sizeof(sseg));
+}
+
+__attribute__((noinline)) float SseMix(float p_sse, float m1raw, int bitpos) {
+  sseg.ix = (unsigned int)bitpos & 7u;
+  const double a = (double)400 * 1e-3 + (double)sseg.delta[sseg.ix];
   const double p = Clamp((double)p_sse);
-  const double z = a * log(p / (1.0 - p)) + (1.0 - a) * (double)m1raw;
-  return (float)(1.0 / (1.0 + exp(-z)));
+  const double ls = log(p / (1.0 - p));
+  const double z = a * ls + (1.0 - a) * (double)m1raw;
+  sseg.p = (float)(1.0 / (1.0 + exp(-z)));
+  sseg.d = (float)(ls - (double)m1raw);
+  return sseg.p;
+}
+
+__attribute__((noinline)) void SseLearn(int bit) {
+  const float d = sseg.d;
+  float v = sseg.delta[sseg.ix] - (1.0f / 512.0f) *
+      (sseg.p - (float)bit) * d / (1.0f + d * d);
+  if (v < -0.4f) v = -0.4f;
+  if (v > 0.6f) v = 0.6f;
+  sseg.delta[sseg.ix] = v;
 }
 
 }  // namespace final_mix

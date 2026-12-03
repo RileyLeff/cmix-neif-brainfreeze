@@ -19,7 +19,7 @@ static const unsigned long long DYN_HALTE =
 static const unsigned long long DYN_RESERVE_MIB = 32ULL;
 // The jury clamp is max(ru_maxrss, process-tree sum) <= 10 GiB.
 static const unsigned long long DYN_KLEMME_KIB =
-    (0) ? (0) : 10485760ULL;
+    (0) ? (0) : 10300000ULL; // hard-clamped under 10.00 GB decimal Hutter cap
 // Fixed safety margin below the clamp (the constant below).  It absorbs
 // whatever the anonymous part adds between two polls; measured worst case with
 // a coarse poll was 104 MiB.

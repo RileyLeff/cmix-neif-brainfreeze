@@ -63,3 +63,15 @@ void Match::ByteUpdate() {
   *longest_match_ = std::max(*longest_match_, match_context);
 }
 
+
+// Keep match-length/context-selector state without probability fitting (bank/state2).
+void Match::StateOnlyPerceive(int bit) {
+  const int match = bit == ((cur_byte_ & bit_pos_) != 0);
+  bit_pos_ /= 2;
+  if (match) { if (match_length_ < 255) ++match_length_; }
+  else match_length_ = 0;
+  if (bit_context_ >= 128) {
+    map_[map_div_.Mod(byte_context_)] = history_pos_;
+    ++history_pos_;
+  }
+}

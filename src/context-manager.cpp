@@ -68,9 +68,9 @@ const unsigned char wrt_4b[256]={
 // GPL-3.0).  The initializer list follows the declaration order in
 // context-manager.h (clang warns otherwise); the order has no effect.
 COLD_SIZE_ATTR  ContextManager::ContextManager() : history_(60000000u, 0),
-    shared_map_(256*(std::size_t)500000, 0),
+    shared_map_(1024, 0),
     words_(8, 0), recent_bytes_(8, 0),
-    hashes_ind1((std::size_t)(dense_index::kN * dense_index::kN * dense_index::kN), 0),
+    hashes_ind1(1, 0),
     hashes_ind4(0x100, 0),
     hashes_ind2(0, 0), hashes_ind3(0, 0),
     hashes_ind5(0x100, 0) {
@@ -171,10 +171,7 @@ void ContextManager::UpdateWords() {
    mx14 = c*256+recent_bytes_[0];
    mx15 = recent_bytes_[0]*256+recent_bytes_[1];
 
-   hashes_ind1[context1_ind] = (ind1 * (1 << 8) + c) & (0x100-1);
-   bd1_d2_ = bd1_d1_; bd1_d1_ = bd1_d0_; bd1_d0_ = bl_digits[c];
-   context1_ind = (bd1_d2_ * dense_index::kN + bd1_d1_) * dense_index::kN + bd1_d0_;
-   ind1 = hashes_ind1[context1_ind];
+   ind1 = 0;
 
   hashes_ind5[context1_ind5] = (ind5 * (1 << 6) + c) & (0x40000000-1);
   context1_ind5 = c;

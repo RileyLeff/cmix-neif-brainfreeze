@@ -763,6 +763,9 @@ int Tf1Engine::HiddenSize() const {
 const float* Tf1Engine::LastKey() const {
   return impl_->opt ? impl_->opt->last_key() : nullptr;
 }
+const float* Tf1Engine::LastKey12() const {
+  return impl_->opt ? impl_->opt->last_key12() : nullptr;
+}
 
 void Tf1Engine::ReportChannels() const {
   if (impl_->max_doc_rows > kMaxArticleTokens) {

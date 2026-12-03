@@ -83,9 +83,16 @@ class Predictor {
 
  private:
   void SemInit();
+  void Sem1ByteStart(int pb);
   void SemUtByte(int topb);
   uint32_t SemUtCorrect(uint32_t p32);
   void SemUtLearn(int bit);
+  void Sem2Init();
+  void Sem2ByteStart(int pb);
+  void Sem2UtByte(int topb);
+  uint32_t Sem2UtCorrect(uint32_t p32);
+  void Sem2UtLearn(int bit);
+  void Sem2PredBit();
   // the cache's readout of the bit about to be predicted (Predict(), before
   // the layer-0 row), its layer-0 input and its end-mixer column
   void SemPredBit();
@@ -96,6 +103,7 @@ class Predictor {
   uint32_t TreffCorrect(uint32_t p32);
   void TreffLearn(int bit);
   semantic_cache::State sem_;
+  std::unique_ptr<semantic_cache::State> sem2_;
   cache_hit::State treff_;
   adaptive_depth::State adepth_;
   unsigned long long GetNumModels();

@@ -52,10 +52,14 @@ constexpr int kD = 128;                // key dimensions
 constexpr int kL = 16;                 // SimHash tables
 constexpr int kB = 18;                 // bits per table
 constexpr int kM = 15;                 // newest entries kept per bucket
-constexpr int kFlip = 3;               // extra buckets per table
-constexpr int kProbe = kFlip + 1;      // buckets read per table
-constexpr int kNLog = 24;              // key ring of 2^kNLog entries
+constexpr int kFlip = 3;               // extra buckets per table (sem1)
+constexpr int kProbe = kFlip + 1;      // buckets read per table (sem1)
+constexpr int kFlip2 = 1;              // extra buckets per table (sem2)
+constexpr int kProbe2 = kFlip2 + 1;    // buckets read per table (sem2)
+constexpr int kNLog = 24;              // key ring of 2^kNLog entries (sem1)
 constexpr uint32_t kN = 1u << kNLog;
+constexpr int kNLog2 = 23;             // key ring of 2^kNLog2 entries (sem2)
+constexpr uint32_t kN2 = 1u << kNLog2;
 constexpr int kK = 32;                 // neighbours of a lookup
 constexpr int kSk = 96;                // sketch bits held in a slot
 constexpr int kSkGen = 128;            // sketch hyperplanes drawn (generator order)
@@ -73,10 +77,11 @@ constexpr uint32_t kCen = 1048576;     // lookups of the running key mean
 constexpr int kGap = 1024;             // neighbours lie at least kGap stream bytes back
 constexpr int kG = 4;                  // follower generations
 constexpr int kWtMax = 24;             // bytes a neighbour is followed
-constexpr int kWhLog = 25;             // stream history ring of 2^kWhLog bytes
+constexpr int kWhLog = 26;             // stream history ring of 2^kWhLog bytes
 constexpr uint64_t kHist = (uint64_t)1 << kWhLog;
 // re-ranking depth, end-stage learning rate and key mean
-constexpr int kPre = 128;              // candidates re-ranked by the cosine
+constexpr int kPre = 128;              // candidates re-ranked by cosine (sem1)
+constexpr int kPre2 = 48;             // candidates re-ranked by cosine (sem2)
 constexpr int kLrE6 = 20000;           // AdaGrad base rate of the end stage in 1e-6
 constexpr int kCalqE3 = 900;           // the running key mean counts lookups below this only
 // end stage
@@ -86,11 +91,12 @@ constexpr int kUC5 = 8 * 256;            // bit position x previous byte
 constexpr int kUC6 = 8 * 4 * 2 * 64;     // bit x similarity x agreement x previous-byte class x run class
 constexpr uint32_t kUAge = 65536;        // near / far neighbours
 constexpr int kSureE3 = 990;             // a bit with P >= this / 1000 for one value skips the end stage
-constexpr int kCandMax = kL * kProbe * kM;
-constexpr int kDedupLog = 9;           // set of the kPre selected candidates
+constexpr int kCandMax = kL * (kProbe > kProbe2 ? kProbe : kProbe2) * kM;
+constexpr int kDedupLog = 9;           // set of selected candidates
 constexpr int kDedup = 1 << kDedupLog;
 constexpr int kNb = kK * (1 + kG);       // neighbours read for one byte (fresh + followed)
-static_assert(kDedup >= 2 * kPre, "candidate set");
+static_assert(kDedup >= 2 * kPre && kDedup >= 2 * kPre2, "candidate set");
+static_assert(kPre2 >= kK && kPre2 <= 512, "form2");
 static_assert(kNb <= 256, "part sums: group index in one byte");
 static_assert(kKB * 2 == kD && kPre >= kK && kPre <= 512 && kK <= 32 && kGap < 4096 && kCalqE3 <= kQpE3 &&
               kSpE3 <= kQpE3, "form");
