@@ -13,8 +13,15 @@
 #define BOOT_TSZ 8388608       /* = 2 << BOOT_TB  (hash table bytes) */
 #define BOOT_EPS 3
 #define BOOT_CAP 255
+#ifndef BOOT_MASK_LIST
 #define BOOT_MASK_LIST 0x01,0x02,0x03,0x04,0x00,0x11,0x06,0x05,0x09
 #define BOOT_WT_LIST      2,   1,   3,   0,   0,   3,   2,   3,   2
+#endif
+#ifdef BOOT_SEARCH
+static unsigned char boot_mask[BOOT_NM] = { BOOT_MASK_LIST };
+static unsigned char boot_wt[BOOT_NM]   = { BOOT_WT_LIST };
+#else
 static const unsigned char boot_mask[BOOT_NM] = { BOOT_MASK_LIST };
 static const unsigned char boot_wt[BOOT_NM]   = { BOOT_WT_LIST };
+#endif
 #endif

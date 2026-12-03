@@ -99,7 +99,11 @@ static void cm_sm_upd(cm_sm_e *m, int s, int bit, int limit) {
 #define CM_MAXCTX 48
 #define CM_SMX 16
 #define CM_NMM 2
+#ifdef EXP_PL
+#define CM_MAXIN (9 * CM_MAXCTX + CM_NMM + 2)
+#else
 #define CM_MAXIN (7 * CM_MAXCTX + CM_NMM + 2)
+#endif
 #define CM_NMIX 12
 #define CM_MAXBUF (1u << 21)
 
@@ -142,6 +146,10 @@ static cm_sm_e cm_rsm[CM_MAXCTX][1024], cm_rhm[CM_MAXCTX][2048];
 static uint16_t cm_ind1[256], cm_ind2[65536], cm_indr[65536]; static uint32_t cm_indrk;
 static unsigned char cm_lastf2[4096][8];
 static int cm_ra, cm_nconf;
+static uint16_t cm_w2n[8 << 15];
+static uint32_t cm_fn;
+static int cm_jf, cm_jd, cm_jdx; static uint32_t cm_lct, cm_lct2; static int cm_lcn;   /* EXP: flags of the current instruction's start (known jump target), distance to the next known target */
+static uint16_t *cm_mn[CM_NMIX];   /* EXP: updates seen per mixer weight set */
 
 /* primes and the first avalanche steps of xxHash32 (Yann Collet, BSD-2-Clause) */
 static uint32_t cm_hashn(uint32_t a, uint32_t b) {
@@ -194,6 +202,61 @@ static int cm_jt_p(int c0, int bpos) {   /* stretched P(bit 1): the upper w of t
   d = (s0 + s1) >> 40; if (d) { s0 /= d; s1 /= d; }   /* keep s1 << 12 inside 64 bits */
   v = (int)((s1 << 12) / (s0 + s1 ? s0 + s1 : 1));
   return STR(v < 1 ? 1 : v > 4095 ? 4095 : v);
+}
+/* EXP: address-table model. Known 32-bit targets (absolute, as stored after the transform) with hit
+ * counts; the next byte of the field is predicted over the targets that agree with the bytes coded so far,
+ * plus an escape mass (new targets seen so far + 1) spread evenly. */
+#ifndef EXP_UNC
+#define EXP_UNC 0
+#endif
+#ifndef EXP_PLS
+#define EXP_PLS 1
+#endif
+#ifndef EXP_FNDEF
+#define EXP_FNDEF 0
+#endif
+#ifndef EXP_RG
+#define EXP_RG 12
+#endif
+#ifndef EXP_JDMAX
+#define EXP_JDMAX 16
+#endif
+#ifndef EXP_JDBITS
+#define EXP_JDBITS 6
+#endif
+#ifndef AT_MAX
+#define AT_MAX 32768
+#endif
+#ifndef EXP_BE
+#define EXP_BE 0
+#endif
+#ifndef AT_SH
+#define AT_SH 30
+#endif
+typedef struct { uint32_t t[AT_MAX]; uint32_t c[AT_MAX]; int n; uint32_t nesc; } cm_at;
+static cm_at cm_atc, cm_atr; static int cm_be;
+static void cm_at32(cm_at *a, long f, int b, int be) {
+  uint32_t pre = 0, m; int v, i, sh; uint64_t E = (uint64_t)(a->nesc + 1) << AT_SH;
+  if (be) { for (i = 0; i < b; ++i) pre |= (uint32_t)cm_hist[f + i] << (24 - 8 * i); m = b ? 0xffffffffu << (32 - 8 * b) : 0; sh = 24 - 8 * b; }
+  else { for (i = 0; i < b; ++i) pre |= (uint32_t)cm_hist[f + i] << (8 * i); m = b ? 0xffffffffu >> (32 - 8 * b) : 0; sh = 8 * b; }
+  for (v = 0; v < 256; ++v) cm_jw[v] = (E >> (8 * b + 8)) + 1;
+  for (i = 0; i < a->n; ++i) if ((a->t[i] & m) == pre) cm_jw[a->t[i] >> sh & 255] += (uint64_t)a->c[i] << AT_SH;
+  cm_jon = 3;
+}
+static void cm_at_add(cm_at *a, uint32_t t) {
+  int i;
+  for (i = 0; i < a->n; ++i) if (a->t[i] == t) {
+#ifdef AT_MTF
+    uint32_t c = a->c[i] + 1; for (; i > 0; --i) { a->t[i] = a->t[i - 1]; a->c[i] = a->c[i - 1]; } a->t[0] = t; a->c[0] = c;
+#else
+    a->c[i]++;
+#endif
+    return; }
+  a->nesc++; if (a->n < AT_MAX) { a->t[a->n] = t; a->c[a->n++] = 1; }
+}
+static uint32_t cm_fld32(const unsigned char *p, int be) {
+  return be ? (uint32_t)p[3] | (uint32_t)p[2] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[0] << 24
+            : (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 /* Read the executable PT_LOADs from an ELF64 header in buf[0..n). 1 = done. */
 static int cm_elf_ranges(const unsigned char *b, size_t n) {
@@ -264,7 +327,7 @@ static uint32_t cm_ctxhash(int id) {
   case 29: if (CU(29)) return cm_h3(29, rr << 20 | (uint32_t)xr_op << 9, pins ^ (xr_hist & 0xff0000)); break;
   case 30: if (CU(30)) return cm_h3(30, (uint32_t)cm_incode, c2 | (c4 >> 16 & 0xf0) << 16); break;
   case 31: if (CU(31)) return cm_h3(31, rr << 12 | (uint32_t)xr_op, cm_fld ^ xr_hist << 24); break;
-  case 32: if (CU(32)) return cm_h3(32, rr << 12 | (uint32_t)xr_op, cm_fld ^ (uint32_t)(((cm_pos + cm_curva) >> (8 * (xr_idx & 3))) & 0xff) << 24); break;
+  case 32: if (CU(32)) return cm_h3(32, rr << 12 | (uint32_t)xr_op, cm_fld ^ (uint32_t)(((cm_pos + cm_curva) >> (8 * (EXP_BE && cm_be ? 3 - (xr_idx & 3) : (xr_idx & 3)))) & 0xff) << 24); break;
   case 33: if (CU(33)) return cm_h3(33, om, (uint32_t)(((cm_pos + cm_curva) >> (8 * (xr_idx & 3) + 4)) & 0xfff)); break;
   case 34: if (CU(34)) return cm_h3(34, (uint32_t)xr_op << 9 | (uint32_t)xr_mrm, pins ^ (uint32_t)cm_c4 << 16 ^ rr); break;
   case 35: if (CU(35)) return cm_h3(35, (uint32_t)r, (uint32_t)(cm_pos & 7) << 16 | c1); break;
@@ -292,6 +355,41 @@ static uint32_t cm_ctxhash(int id) {
   case 57: if (CU(57)) { unsigned char *l2 = cm_lastf2[cm_hashn(xr_op, (uint32_t)xr_mrm) >> 20]; return cm_h3(57, om, l2[fk] | (uint32_t)l2[fk ^ 1] << 8 | (uint32_t)lf[fk] << 16); } break;
   case 58: if (CU(58)) return cm_h3(58, (uint32_t)cm_incode, cm_pos >= 24 ? (uint32_t)cm_hist[cm_pos - 24] | c1 << 8 : 0); break;
   case 59: if (CU(59)) return cm_h3(59, om, cm_indr[cm_indrk]); break;
+#ifdef EXP_JF
+  case 61: if (EXP_JF & 1) return cm_h3(61, om, (uint32_t)cm_jf); break;
+  case 62: if (EXP_JF & 2) return cm_h3(62, rr << 12 | (uint32_t)xr_op, (xr_hist & 0xffff) << 2 | (uint32_t)cm_jf); break;
+  case 63: if (EXP_JF & 4) return cm_h3(63, rr << 12 | (uint32_t)xr_op, (uint32_t)cm_jdx << 3 | (uint32_t)cm_jf); break;
+  case 64: if (EXP_JF & 8) return cm_h3(64, om, (uint32_t)cm_jd); break;
+  case 65: if (EXP_JF & 16) return cm_h3(65, rr, (uint32_t)cm_jd << 8 | c1); break;
+  case 66: if (EXP_JF & 32) return cm_h3(66, rr << 12 | (uint32_t)xr_op, (uint32_t)cm_jd << 16 | (xr_hist & 0xffff)); break;
+  case 67: if (EXP_JF & 64) return cm_h3(67, rr, (uint32_t)cm_jdx << 3 | (uint32_t)cm_jf); break;
+#ifdef EXP_FN
+  case 70: if (EXP_FN & 1) return cm_h3(70, om, cm_fn); break;
+  case 71: if (EXP_FN & 2) return cm_h3(71, rr, cm_fn ^ (uint32_t)(xr_mrm & 0x1c7) << 20 ^ (uint32_t)xr_sib << 9); break;
+  case 72: if (EXP_FN & 4) return cm_h3(72, rr << 12 | (uint32_t)xr_op, cm_fn ^ c1 << 24); break;
+  case 73: if (EXP_FN & 8) return cm_h3(73, rr, cm_fn ^ c1 << 24); break;
+  case 74: if (EXP_FN & 16) return cm_h3(74, rr << 12 | (uint32_t)xr_op, cm_fn); break;
+  case 75: if (EXP_FN & 32) return cm_h3(75, rr, cm_fn ^ (uint32_t)(xr_mrm & 0x1c7) << 20 ^ c1 << 12); break;
+  case 76: if (EXP_FN & 64) return cm_h3(76, rr, cm_fn ^ (xr_rh & 0xff) << 24); break;
+  case 80: if (EXP_FN & 256) return cm_h3(80, rr, cm_fn ^ (uint32_t)(xr_rex & 15) << 24 ^ (uint32_t)xr_pfx << 16); break;
+  case 81: if (EXP_FN & 512) return cm_h3(81, rr, cm_fn ^ (uint32_t)cm_jdx << 24); break;
+  case 82: if (EXP_FN & 1024) return cm_h3(82, rr, cm_fn ^ (uint32_t)(xr_mrm & 0x1c7) << 20 ^ (uint32_t)xr_sib << 9 ^ (uint32_t)(xr_rex & 3) << 30); break;
+  case 83: if (EXP_FN & 2048) return cm_h3(83, rr << 9 | (uint32_t)xr_mrm, cm_fn ^ (uint32_t)(xr_rex & 15) << 24 ^ (uint32_t)xr_pfx << 16); break;
+  case 84: if (EXP_FN & 4096) return cm_h3(84, rr << 12 | (uint32_t)xr_op, cm_fn ^ (uint32_t)(xr_rex & 15) << 24 ^ (uint32_t)xr_pfx << 16); break;
+  case 85: if (EXP_FN & 8192) return cm_h3(85, rr, cm_fn ^ (uint32_t)(xr_rex & 15) << 24 ^ (uint32_t)xr_pfx << 16 ^ c1 << 8); break;
+  case 86: if (EXP_FN & 16384) return cm_h3(86, rr, (uint32_t)((cm_pos + cm_curva) >> EXP_RG) ^ (uint32_t)(xr_mrm & 0x1c7) << 20 ^ (uint32_t)xr_sib << 9 ^ (uint32_t)(xr_rex & 3) << 30); break;
+  case 87: if (EXP_FN & 32768) return cm_h3(87, rr, (uint32_t)((cm_pos + cm_curva) >> EXP_RG) ^ (uint32_t)(xr_rex & 15) << 24 ^ (uint32_t)xr_pfx << 16); break;
+  case 77: if (EXP_FN & 128) return cm_h3(77, rr, cm_fn ^ (uint32_t)xr_lop << 21); break;
+#endif
+#ifdef EXP_LC2
+  case 78: return xr_op == 0xe8 && xr_role == XR_IMM ? cm_h3(78, (uint32_t)xr_idx, cm_lct ^ cm_fld * 0x9E3779B1u) : 0;
+  case 79: if (EXP_LC2 & 2) return xr_op == 0xe8 && xr_role == XR_IMM ? cm_h3(79, (uint32_t)xr_idx, cm_lct2 ^ cm_fld * 0x9E3779B1u) : 0; break;
+#endif
+#ifdef EXP_LC
+  case 69: return cm_lcn < EXP_LC ? cm_h3(69, rr << 12 | (uint32_t)xr_op, cm_lct ^ (uint32_t)cm_lcn << 28 ^ (uint32_t)xr_mrm << 20) : 0;
+#endif
+  case 68: if (EXP_JF & 128) return cm_h3(68, rr << 12 | (uint32_t)xr_op, (uint32_t)cm_jd << 8 | (uint32_t)(xr_ipos > 15 ? 15 : xr_ipos + 1)); break;
+#endif
   case 60: if (CU(60)) return cm_h3(60, rr << 12 | (uint32_t)xr_op, cm_indr[cm_indrk] ^ (uint32_t)c1 << 16); break;
   }
   return 0;
@@ -299,6 +397,17 @@ static uint32_t cm_ctxhash(int id) {
 
 static void cm_byte_ctx(void) {
   int i, r = cm_xrole();
+#ifdef EXP_JF
+  if (cm_jm) {
+    if (!cm_incode) cm_jf = 0; else if (xr_role == XR_OP && xr_ipos <= 0 && !(xr_op & 0x400)) cm_jf = cm_jm[cm_pos] >> 1 & 7;
+    for (cm_jd = 1; cm_jd < EXP_JDMAX && !(cm_jm[cm_pos + cm_jd] & EXP_JDBITS); ++cm_jd) ;
+    cm_jdx = cm_jd;
+#ifdef EXP_JNF
+    if (cm_jd < EXP_JDMAX) cm_jdx |= (cm_jm[cm_pos + cm_jd] >> 1 & EXP_JNF) << 5;
+#endif
+    if (!cm_incode) cm_jd = cm_jdx = 0;
+  }
+#endif
   if (CU(59) || CU(60)) cm_indrk = cm_hashn((uint32_t)(r << 3 | (xr_idx > 7 ? 7 : xr_idx)) << 20 | (uint32_t)xr_op << 9 | (uint32_t)xr_mrm, 0x77) >> 16;
   for (i = 0; i < cm_nctx; ++i) {
     uint32_t h; uint64_t e;
@@ -317,6 +426,19 @@ static void cm_byte_ctx(void) {
     if (xr_idx == 0 && xr_fsz == 1 && ((xr_op & 0xf0) == 0x70 || xr_op == 0xeb || (xr_op & 0xfc) == 0xe0)) cm_jt_start((long)cm_pos);
     if (xr_fsz == 4 && (xr_op == 0xe9 || (xr_op & 0xff0) == 0x180)) cm_jt32((long)cm_pos - xr_idx, xr_idx);
   }
+#if EXP_BE || defined(EXP_CALLT) || defined(EXP_RIPT)
+  cm_be = 0;
+  if (cm_incode && xr_role == XR_IMM && xr_fsz == 4 && xr_op == 0xe8) { cm_be = EXP_BE & 1;
+#ifdef EXP_CALLT
+    cm_at32(&cm_atc, (long)cm_pos - xr_idx, xr_idx, cm_be);
+#endif
+  }
+  if (cm_incode && xr_role == XR_DISP && xr_fsz == 4 && (xr_mrm & 0x1c7) == 0x105) { cm_be = (EXP_BE & 2) != 0;
+#ifdef EXP_RIPT
+    cm_at32(&cm_atr, (long)cm_pos - xr_idx, xr_idx, cm_be);
+#endif
+  }
+#endif
   cm_smc = 0;
   if (PV(smx) == 1) cm_smc = r;
   if (PV(smx) == 2) {
@@ -342,6 +464,7 @@ static int cm_msel_of(int k) {
   case 8: if (MS_HAS(9)) return cm_ra << 3 | bp; break;
   case 9: if (MS_HAS(10)) return (cm_nconf * 16 / (cm_nctx + 1)) << 7 | (r < 8 ? r : 8) << 3 | bp; break;
   case 10: if (MS_HAS(11)) return cm_ra << 6 | (r < 7 ? r : 7) << 3 | bp; break;
+  case 11: if (MS_HAS(12)) return (cm_jd > 15 ? 15 : cm_jd) << 7 | (r < 8 ? r : 8) << 3 | bp; break;
   /* Previous opcode, opcode, role and field index (a large weight table, 8 << msb rows) */
   case 13: if (MS_HAS(14)) return (int)(cm_hashn((uint32_t)(r << 16 | ix << 13 | xr_lop), (uint32_t)xr_op) >> (32 - PV(msb))) << 3 | bp; break;
   }
@@ -363,10 +486,26 @@ static int cm_model_init(void) {
   cm_hmask = PV(sh) ? (1u << PV(sh)) - 1 : (1u << PV(hb)) - 1;
   cm_nctx = 0;
   for (i = 0; i < 64; ++i) if ((PV(ctx) >> i & 1) && cm_nctx < CM_MAXCTX) cm_ctxid[cm_nctx++] = (unsigned char)i;
+#ifdef EXP_JF
+  for (i = 0; i < 8; ++i) if (EXP_JF >> i & 1) cm_ctxid[cm_nctx++] = (unsigned char)(61 + i);
+#endif
+#ifdef EXP_LC
+  cm_ctxid[cm_nctx++] = 69;
+#endif
+#ifdef EXP_LC2
+  cm_ctxid[cm_nctx++] = 78; if (EXP_LC2 & 2) cm_ctxid[cm_nctx++] = 79;
+#endif
+#ifdef EXP_FN
+  for (i = 0; i < 8; ++i) if (EXP_FN >> i & 1) cm_ctxid[cm_nctx++] = (unsigned char)(70 + i);
+  for (i = 8; i < 16; ++i) if (EXP_FN >> i & 1) cm_ctxid[cm_nctx++] = (unsigned char)(72 + i);
+#endif
   cm_nmm = 0;
   if (PV(mm1)) cm_mmL[cm_nmm++] = (int)PV(mm1);
   if (PV(mm2)) cm_mmL[cm_nmm++] = (int)PV(mm2);
   cm_nin = (PV(dp) ? 3 : 2) * cm_nctx + cm_nmm + 1 + (PV(jt) ? 1 : 0) + (PV(rm) ? cm_nctx : 0) + (PV(rm) && (PV(rmx) & 2) ? cm_nctx : 0) + (PV(pin) & 2 ? cm_nctx : 0);
+#ifdef EXP_PL
+  cm_nin += cm_nctx * ((EXP_PL & 1) + (EXP_PL >> 1 & 1));
+#endif
   cm_t = (cm_node *)CM_ALLOC(PV(sh) ? sizeof(cm_node) << PV(sh) : (size_t)cm_nctx * sizeof(cm_node) << PV(hb));
   if (PV(rm)) {
     cm_rt = (uint64_t *)CM_ALLOC((size_t)8 << PV(rm));
@@ -389,6 +528,9 @@ static int cm_model_init(void) {
   for (k = 0; k < cm_nmix; ++k) {
     int rows = cm_msel[k] == 13 ? CM_MROWS : 4096;
     cm_mw[k] = (int32_t *)CM_ALLOC(sizeof(int32_t) * rows * (size_t)cm_nin);
+#if defined(EXP_MLR) || defined(EXP_MINIT)
+    cm_mn[k] = (uint16_t *)CM_ALLOC(sizeof(uint16_t) * rows);
+#endif
     if (!cm_mw[k]) return 0;
     for (i = 0; i < rows * cm_nin; ++i) cm_mw[k][i] = (int32_t)PV(winit);
   }
@@ -451,6 +593,10 @@ static int cm_predict(void) {
     if ((PV(pin) & 1) && !c->state) a = b = 0;
     if ((PV(pin) & 4) && n0 + n1 == 1) { a >>= 1; b >>= 1; }
     cm_st[j++] = a; cm_st[j++] = b;
+#ifdef EXP_PL
+    if (EXP_PL & 1) cm_st[j++] = c->state ? ((int)(cm_sms[i][s].p >> 4) - 2048) >> EXP_PLS : 0;
+    if (EXP_PL & 2) cm_st[j++] = c->state ? ((int)(cm_smf[i][s].p >> 4) - 2048) >> EXP_PLS : 0;
+#endif
     if (PV(pin) & 2) cm_st[j++] = c->state && (!n0 || !n1) ? a : 0;   /* only one bit value seen so far */
     if (PV(rm)) {   /* run model: the byte(s) that followed this context before */
       int rb = cm_rb[i], unc = (PV(rmx) & 4) && cm_rnb[i] > 1 && cm_rb2[i] != rb, rs = cm_smc > 15 ? 15 : cm_smc;
@@ -494,6 +640,12 @@ static int cm_predict(void) {
   cm_st[j] = 256;
   for (k = 0; k < cm_nmix; ++k) {
     cm_mcur[k] = cm_msel_of(k);
+#ifdef EXP_MINIT
+    if (cm_msel[k] == 13 && !cm_mn[k][cm_mcur[k]]) {   /* first use of a weight set: start from the set of the role/field mixer */
+      int q; for (q = 0; q < cm_nmix; ++q) if (cm_msel[q] == EXP_MINIT) break;
+      if (q < cm_nmix) memcpy(cm_mw[k] + (size_t)cm_mcur[k] * cm_nin, cm_mw[q] + (size_t)cm_mcur[q] * cm_nin, sizeof(int32_t) * cm_nin);
+    }
+#endif
     cm_mst[k] = cm_dot(cm_mw[k] + (size_t)cm_mcur[k] * cm_nin, cm_nin);
     cm_mp[k] = cm_squash(cm_mst[k]);
   }
@@ -507,7 +659,11 @@ static int cm_predict(void) {
     case 2: cm_w2s = cm_c0 & 255; break;
     case 4: cm_w2s = (cm_nconf * 8 / (cm_nctx + 1)) << 7 | cm_xrole() << 3 | cm_bpos; break;
     case 5: cm_w2s = cm_ra << 6 | (cm_xrole() < 7 ? cm_xrole() : 7) << 3 | cm_bpos; break;
-    case 7: cm_w2s = (int)(cm_hashn((uint32_t)(cm_xrole() << 3 | (xr_idx > 7 ? 7 : xr_idx)), (uint32_t)xr_op) >> (32 - PV(w2b))) << 3 | cm_bpos; break;
+    case 7: cm_w2s = (int)(cm_hashn((uint32_t)(cm_xrole() << 3 | (xr_idx > 7 ? 7 : xr_idx))
+#ifdef EXP_W2J
+ | (uint32_t)(cm_jd > EXP_W2J ? EXP_W2J : cm_jd) << 8
+#endif
+, (uint32_t)xr_op) >> (32 - PV(w2b))) << 3 | cm_bpos; break;
     default: cm_w2s = (cm_xrole() << 3 | cm_bpos) * 4 + cm_lenb(cm_mmlen[0]); break;
     }
     for (k = 0; k <= cm_nmix; ++k) d += (long long)cm_w2[cm_w2s][k] * cm_mst[k];
@@ -520,7 +676,11 @@ static int cm_predict(void) {
     p1 = cm_apm_pp(cm_apm1, (int)(cm_c4 & 0xff), pr, &cm_a1i, &cm_a1w);
     p2 = cm_apm_pp(cm_apm2, (int)(cm_hashn(99, cm_c4 & 0xffff) & 4095), pr, &cm_a2i, &cm_a2w);
     if (PV(aw3))
-      p3 = cm_apm_pp(cm_apm3, (int)(cm_hashn(98, (uint32_t)(cm_xrole() << 16 | xr_op << 4 | (xr_idx & 15)) ^ (uint32_t)cm_c0 << 20) & 8191),
+      p3 = cm_apm_pp(cm_apm3, (int)(cm_hashn(98, (uint32_t)(cm_xrole() << 16 | xr_op << 4 | (xr_idx & 15)) ^ (uint32_t)cm_c0 << 20
+#ifdef EXP_JAPM
+ ^ (uint32_t)(cm_jd > 15 ? 15 : cm_jd) * 0x9E3779B1u
+#endif
+) & 8191),
                      pr, &cm_a3i, &cm_a3w);
     if (PV(aw4)) {
       int ml = cm_mmlen[0] > 15 ? 15 : cm_mmlen[0];
@@ -563,6 +723,10 @@ static void cm_update(int bit) {
   for (k = 0; k < cm_nmix; ++k) {
     int32_t *w = cm_mw[k] + (size_t)cm_mcur[k] * cm_nin;
     err = ((bit << 12) - cm_mp[k]) * em;
+#ifdef EXP_MLR
+    err += err * EXP_MLR / ((cm_mn[k][cm_mcur[k]] >> EXP_MLRS) + 1);
+    if (cm_mn[k][cm_mcur[k]] < 65535) cm_mn[k][cm_mcur[k]]++;
+#endif
     for (i = 0; i < cm_nin; ++i) {
       w[i] += (cm_st[i] * err) >> PV(mixlr);
       if (w[i] < -lim) w[i] = -lim; else if (w[i] > lim) w[i] = lim;
@@ -570,6 +734,9 @@ static void cm_update(int bit) {
   }
   if (cm_nmix > 1) {
     err = ((bit << 12) - cm_mixp) * em;
+#ifdef EXP_W2LR
+    err += err * EXP_W2LR / ((cm_w2n[cm_w2s] >> EXP_W2LRS) + 1); if (cm_w2n[cm_w2s] < 65535) cm_w2n[cm_w2s]++;
+#endif
     for (k = 0; k <= cm_nmix; ++k) cm_w2[cm_w2s][k] += (cm_mst[k] * err) >> PV(mix2lr);
   }
   cm_apm_upd(cm_apm1, cm_a1i, cm_a1w, bit);
@@ -603,25 +770,69 @@ static void cm_update(int bit) {
       int orole = xr_role;
       if (PV(jt) && cm_incode) {   /* a coded jump target: count its class, flag it as known target */
         uint32_t t;
-        if (cm_jon == 1) { cm_jh[cm_jc[by]]++; t = (uint32_t)((long)pos + (signed char)by); if (t < CM_MAXBUF) cm_jm[t] |= 2; }
+        if (cm_jon == 1) { cm_jh[cm_jc[by]]++; t = (uint32_t)((long)pos + (signed char)by); if (t < CM_MAXBUF) cm_jm[t] |= 2 | (xr_op == 0xeb ? EXP_UNC : 0); }
         if (orole == XR_IMM && xr_idx == 3 && (xr_op == 0xe9 || (xr_op & 0xff0) == 0x180)) {
           long d;
           memcpy(&t, cm_hist + pos - 4, 4); t -= (uint32_t)cm_curva; d = (long)t - (long)pos;
           if (cm_jon == 2) cm_jh2[d < -(1L << PV(jtw)) || d > (1L << PV(jtw)) ? 5 : cm_jcl2((long)t, (long)pos - 4)]++;
-          if (t < CM_MAXBUF) cm_jm[t] |= 2;
+          if (t < CM_MAXBUF) cm_jm[t] |= 2 | (xr_op == 0xe9 ? EXP_UNC : 0);
         }
       }
+#if defined(EXP_LC) || defined(EXP_LC2)
+      if (cm_incode && orole == XR_IMM && xr_idx == 3 && xr_fsz == 4 && xr_op == 0xe8) { cm_lct2 = cm_lct * 0x2f0b4c6du; cm_lct = cm_fld32(cm_hist + pos - 4, EXP_BE & 1); cm_lcn = -1; }
+#endif
+#ifdef EXP_JFC
+      if (cm_jm && cm_incode && orole == XR_IMM && xr_idx == 3 && xr_fsz == 4 && xr_op == 0xe8) { uint32_t t = cm_fld32(cm_hist + pos - 4, EXP_BE & 1) - (uint32_t)cm_curva; if (t < CM_MAXBUF) cm_jm[t] |= 4; }
+#endif
+#ifdef EXP_CALLT
+      if (cm_incode && orole == XR_IMM && xr_idx == 3 && xr_fsz == 4 && xr_op == 0xe8) cm_at_add(&cm_atc, cm_fld32(cm_hist + pos - 4, EXP_BE & 1));
+#endif
+#ifdef EXP_JFR
+      if (cm_jm && cm_incode && orole == XR_DISP && xr_idx == 3 && xr_fsz == 4 && (xr_mrm & 0x1c7) == 0x105) { uint32_t a = cm_fld32(cm_hist + pos - 4, (EXP_BE & 2) != 0); int j;
+        for (j = 0; j < cm_ncr; ++j) if (a >= (uint32_t)(cm_cr_lo[j] + cm_cr_va[j]) && a < (uint32_t)(cm_cr_hi[j] + cm_cr_va[j])) cm_jm[a - (uint32_t)cm_cr_va[j]] |= 8; }
+#endif
+#ifdef EXP_RIPT
+      if (cm_incode && orole == XR_DISP && xr_idx == 3 && xr_fsz == 4 && (xr_mrm & 0x1c7) == 0x105) cm_at_add(&cm_atr, cm_fld32(cm_hist + pos - 4, (EXP_BE & 2) != 0));
+#endif
       if (cm_incode && (orole == XR_DISP || orole == XR_IMM)) {
         cm_fld = (cm_fld << 8) | by;
         cm_lastf[xr_op & 0x3ff][(xr_idx & 3) + (orole == XR_IMM ? 4 : 0)] = by;
         if (CU(57)) cm_lastf2[cm_hashn(xr_op, (uint32_t)xr_mrm) >> 20][(xr_idx & 3) + (orole == XR_IMM ? 4 : 0)] = by;
       } else cm_fld = 0;
+#ifdef EXP_JFD
+      if (cm_jm && cm_ncr && (long)pos == cm_cr_lo[0] && cm_cr_lo[0] > 64) {   /* entering the first code range: addresses of code found in the data before it */
+        long q; int j;
+        for (q = 0; q + EXP_JFD <= (long)pos; q += EXP_JFD) {
+          uint64_t a = cm_le(cm_hist + q, EXP_JFD);
+          for (j = 0; j < cm_ncr; ++j) if (a >= (uint64_t)(cm_cr_lo[j] + cm_cr_va[j]) && a < (uint64_t)(cm_cr_hi[j] + cm_cr_va[j])) cm_jm[a - (uint64_t)cm_cr_va[j]] |= 8;
+        }
+      }
+#endif
       if (PV(code)) {
         int j; cm_incode = 0;
         for (j = 0; j < cm_ncr; ++j) if ((long)pos >= cm_cr_lo[j] && (long)pos < cm_cr_hi[j]) { cm_incode = 1; cm_curva = cm_cr_va[j]; }
       }
       if (cm_incode) x86_step(by); else { xr_role = XR_OP; xr_idx = 0; xr_op = 0; xr_mrm = 0; xr_pfx = 0; }
-      if (PV(jt) && cm_incode && xr_ipos == -1) cm_jm[pos] |= 1;
+      if (PV(jt) && cm_incode && xr_ipos == -1) { cm_jm[pos] |= 1;
+#ifdef EXP_LC
+        if (cm_lcn < 100) cm_lcn++;
+#endif
+#ifdef EXP_FN
+#if EXP_FNDEF == 1
+        if (xr_lop == 0xc3) cm_fn = (uint32_t)pos;
+#elif EXP_FNDEF == 2
+        cm_fn = (uint32_t)pos >> 10;
+#elif EXP_FNDEF == 3
+        if (cm_jm[pos] & 4) cm_fn = (uint32_t)pos;
+#elif EXP_FNDEF == 4
+        if (xr_lop == 0xc3 || xr_lop == 0xe9 || xr_lop == 0xeb || (cm_jm[pos] & 4)) cm_fn = (uint32_t)pos;
+#elif EXP_FNDEF == 5
+        cm_fn = (uint32_t)pos >> 8;
+#else
+        if (xr_lop == 0xc3 || (cm_jm[pos] & 4)) cm_fn = (uint32_t)pos;
+#endif
+#endif
+      }
     }
     for (k = 0; k < cm_nmm; ++k) {
       int L = cm_mmL[k];

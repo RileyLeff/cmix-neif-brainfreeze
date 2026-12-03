@@ -133,7 +133,7 @@ CFL="-nostdlib -static -Oz -ffreestanding -fno-asynchronous-unwind-tables \
      -fno-stack-protector -fcf-protection=none -fno-pic -fno-pie -no-pie \
      -ffunction-sections -fdata-sections -w -I$SRC"
 S2FLAGS="-fno-schedule-insns2 -fno-caller-saves -fno-if-conversion -fno-tree-vrp -fno-tree-forwprop -fno-dse \
-     -fno-forward-propagate -fira-algorithm=priority -fno-tree-loop-im -fno-ssa-phiopt -fno-move-loop-invariants -fno-expensive-optimizations"
+     -fno-forward-propagate -fira-algorithm=priority -fno-tree-loop-im -fno-ssa-phiopt -fno-move-loop-invariants"
 CFL2="-nostdlib -static -Os -ffreestanding -fno-asynchronous-unwind-tables \
      -fno-stack-protector -fcf-protection=none -fno-pic -fno-pie -no-pie \
      -ffunction-sections -fdata-sections -w $S2FLAGS -I$SRC"
