@@ -48,7 +48,7 @@ int Decoder::Decode() {
   const unsigned int xmid = floor_stage::Mid(x1_, x2_, p_->SemCorrect(floor_.P32(p,
       p_->bitl_override_,
       p_->AdepthSkipped() ? 1 : 0,
-      bb_bitl, p_->bb_z_, p_->bitl_m1raw_, bit_head::MetaOff() ? 1 : 0,
+      bb_bitl, p_->bb_z_, p_->bitl_m1raw_, (*p_->bitl_zone_ == 3u) ? 1 : 0,
       (31 - __builtin_clz(p_->BbBitCtx() | 1u)) & 7)));
   int bit = 0;
   if (x_ <= xmid) {

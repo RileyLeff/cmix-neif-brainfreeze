@@ -1045,10 +1045,17 @@ struct TransformerOptImpl : ZRow {
       const uint16_t* const idx = fw_idx[b];
       const float* const h = fw_h[b];
       const int nnz = fw_nnz[b];
-      for (int i = 0; i < DMLP; i++) v[i] *= fb;
+      {
+        const __m256 vfb = _mm256_set1_ps(fb);
+        for (int i = 0; i < DMLP; i += 8)
+          _mm256_storeu_ps(v + i, _mm256_mul_ps(_mm256_loadu_ps(v + i), vfb));
+      }
       for (int k = 0; k < nnz; k++) v[idx[k]] += (1.0f - fb) * h[k] * h[k];
-      if (msd_neu)
-        for (int i = 0; i < DMLP; i++) fw_sq[b][i] = std::sqrt(v[i]);
+      if (msd_neu) {
+        float* const sq = fw_sq[b];
+        for (int i = 0; i < DMLP; i += 8)
+          _mm256_storeu_ps(sq + i, _mm256_sqrt_ps(_mm256_loadu_ps(v + i)));
+      }
     }
     float msd[FWK];
     for (int b = 0; b < FWK; b++) msd[b] = 0.0f;
@@ -1091,11 +1098,26 @@ struct TransformerOptImpl : ZRow {
       const float* const h = fw_h[b];
       float* const sh = fw_sh[b];
       const int nnz = fw_nnz[b];
-      for (int k = 0; k < nnz; k++) {
-        // the root of the CURRENT v at this feature (msd may be older)
-        const float sk = ms / (std::sqrt(vv[idx[k]]) + 1e-3f * ms + 1e-12f);
-        sh[k] = sk * h[k];
-        hsh += h[k] * sh[k];
+      {
+        const float ms_eps = 1e-3f * ms;
+        const __m256 vms = _mm256_set1_ps(ms);
+        const __m256 ve1 = _mm256_set1_ps(ms_eps);
+        const __m256 ve2 = _mm256_set1_ps(1e-12f);
+        int k = 0;
+        for (; k + 8 <= nnz; k += 8) {
+          const __m256 vvv = _mm256_setr_ps(
+              vv[idx[k]], vv[idx[k+1]], vv[idx[k+2]], vv[idx[k+3]],
+              vv[idx[k+4]], vv[idx[k+5]], vv[idx[k+6]], vv[idx[k+7]]);
+          const __m256 den = _mm256_add_ps(_mm256_add_ps(_mm256_sqrt_ps(vvv), ve1), ve2);
+          const __m256 vsk = _mm256_div_ps(vms, den);
+          const __m256 vh = _mm256_loadu_ps(h + k);
+          _mm256_storeu_ps(sh + k, _mm256_mul_ps(vsk, vh));
+        }
+        for (; k < nnz; k++) {
+          const float sk = ms / (std::sqrt(vv[idx[k]]) + ms_eps + 1e-12f);
+          sh[k] = sk * h[k];
+        }
+        for (int j = 0; j < nnz; j++) hsh += h[j] * sh[j];
       }
     }
     const float step = float(kap) / (1.0f + hsh);

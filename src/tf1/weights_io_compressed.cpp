@@ -474,11 +474,188 @@ __attribute__((noinline, cold)) void NpZiffern(const WTensor& t, uint8_t key, ui
     }
 }
 
+static inline int32_t bfsga_fdiv(int64_t a, int32_t b) {
+  int64_t q = a / b;
+  int64_t r = a % b;
+  return int32_t(r < 0 ? q - 1 : q);
+}
+static inline int32_t bfsga_clip(int32_t v, int32_t lo, int32_t hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+__attribute__((noinline, cold)) void DecodeBfsgaInt4(
+    WeightsFile& wf, WTensor& t, size_t ci, int blk, size_t role, size_t rows, size_t cols,
+    BinDecoder& mag_dec, BinDecoder& sign_dec,
+    CountNode& zt, CountNode* mt, CountNode* st, const int8_t*& par) {
+  int8_t* out = reinterpret_cast<int8_t*>(t.data);
+  uint8_t* live = static_cast<uint8_t*>(std::malloc(rows));
+  for (size_t r0 = 0; r0 < rows; r0++)
+    live[r0] = uint8_t(mag_dec.decode_cbit(&zt, 1023) == 0);
+  uint64_t* cs = static_cast<uint64_t*>(std::calloc(cols, sizeof(uint64_t)));
+  uint64_t* co = static_cast<uint64_t*>(std::calloc(cols, sizeof(uint64_t)));
+  uint64_t n = 0, T = 0, N = 0;
+  for (size_t r0 = 0; r0 < rows; r0++) {
+    if (!live[r0]) continue;
+    int8_t* row = out + r0 * cols;
+    uint64_t rs = 0, ro = 0;
+    for (size_t k = 0; k < cols; k++) {
+      uint64_t M = (T * 65536 + 64 * 190054) / (N + 64);
+      if (M < 1) M = 1;
+      uint64_t rr = (rs * 65536 + 64 * M) / (k + 64);
+      uint64_t cc = (cs[k] * 65536 + 64 * M) / (n + 64);
+      uint64_t b = (8 * rr * cc) / (M * 65536);
+      b = b < 8 ? 0 : (b > 8 + 23 ? 23 : b - 8);
+      uint64_t s_odd = (ro * 64) / (k + 16) + (co[k] * 64) / (n + 16);
+      size_t ob = s_odd < 4 ? 0 : (s_odd < 16 ? 1 : 2);
+      size_t ctx = (role * 24 + b) * 3 + ob;
+      uint32_t sym = mag_dec.decode_ctree(&mt[ctx * 8], 3, 2047);
+      uint32_t v = 2u * (sym & 3u) + (sym >> 2);
+      row[k] = int8_t(v);
+      rs += v;
+      cs[k] += v;
+      T += v;
+      N++;
+      if (v & 1u) { ro++; co[k]++; }
+    }
+    n++;
+  }
+  std::free(co);
+  std::free(cs);
+  std::free(live);
+
+  // Locate optional peer matrix (already decoded earlier in Stream A)
+  const int8_t* peer_data = nullptr;
+  bool peer_trans = false;
+  if (blk >= 0) {
+    int pci = -1;
+    if (int(ci) == TID("blocks.#.mlp.down.weight.q")) {
+      pci = TID("blocks.#.mlp.up.weight.q");
+      peer_trans = true;
+    } else if (int(ci) == TID("blocks.#.attention.key_projection.weight.q")) {
+      pci = TID("blocks.#.attention.query_projection.weight.q");
+    } else if (int(ci) == TID("blocks.#.attention.value_projection.weight.q")) {
+      pci = TID("blocks.#.attention.key_projection.weight.q");
+    }
+    if (pci >= 0) {
+      const WTensor& pt = wf.T(pci, blk);
+      const size_t prows = pt.ndim > 1 ? pt.shape[0] : 1;
+      const size_t pcols = prows ? pt.numel / prows : 0;
+      const size_t er = peer_trans ? pcols : prows;
+      const size_t ec = peer_trans ? prows : pcols;
+      if (pt.data && er == rows && ec == cols) peer_data = pt.i8();
+    }
+  }
+
+  const bool trans = rows < cols;
+  const size_t R = trans ? cols : rows;
+  const size_t D = trans ? rows : cols;
+  int32_t* A = static_cast<int32_t*>(std::malloc(R * D * sizeof(int32_t)));
+  int32_t* P = static_cast<int32_t*>(std::calloc(R * D, sizeof(int32_t)));
+  for (size_t r0 = 0; r0 < rows; r0++) {
+    for (size_t c0 = 0; c0 < cols; c0++) {
+      const size_t dst = trans ? (c0 * D + r0) : (r0 * D + c0);
+      A[dst] = int32_t(out[r0 * cols + c0]);
+      if (peer_data) {
+        P[dst] = int32_t(peer_trans ? peer_data[c0 * rows + r0] : peer_data[r0 * cols + c0]);
+      }
+    }
+  }
+
+  int32_t beta[7];
+  for (int k = 0; k < 7; k++) beta[k] = int32_t(par[k]);
+  par += 7;
+
+  int32_t* gram = static_cast<int32_t*>(std::calloc(D * D, sizeof(int32_t)));
+  int32_t* col = static_cast<int32_t*>(std::calloc(D, sizeof(int32_t)));
+  int32_t* pair_col = static_cast<int32_t*>(std::calloc(D, sizeof(int32_t)));
+
+  for (size_t r = 0; r < R; r += 32) {
+    const size_t nr = (r + 32 <= R) ? 32 : (R - r);
+    int32_t row_s[32] = {0};
+    int32_t prow_s[32] = {0};
+    for (size_t j = 0; j < D; j += 8) {
+      const size_t nj = (j + 8 <= D) ? 8 : (D - j);
+      for (size_t ri = 0; ri < nr; ri++) {
+        int32_t* xr = A + (r + ri) * D;
+        const int32_t* pr = P + (r + ri) * D;
+        for (size_t ji = 0; ji < nj; ji++) {
+          const size_t c = j + ji;
+          const int32_t av = xr[c];
+          if (av == 0) continue;
+          int64_t gdot = 0;
+          for (size_t k = 0; k < j; k++) gdot += int64_t(xr[k]) * int64_t(gram[k * D + c]);
+          const int32_t b = pr[c];
+          int32_t f0 = bfsga_clip(bfsga_fdiv(8 * gdot, int32_t(r + 64)), -256, 256);
+          int32_t f1 = bfsga_clip(bfsga_fdiv(64LL * col[c], int32_t(r + 32)), -256, 256);
+          int32_t f2 = bfsga_clip(bfsga_fdiv(64LL * row_s[ri], int32_t(j + 32)), -256, 256);
+          int32_t f3 = bfsga_clip(b * 8, -256, 256);
+          int32_t f4 = bfsga_clip(b * bfsga_fdiv(4LL * pair_col[c], int32_t(r + 32)), -256, 256);
+          int32_t f5 = bfsga_clip(b * bfsga_fdiv(4LL * prow_s[ri], int32_t(j + 32)), -256, 256);
+          int32_t f6 = 16;
+          int64_t fb = int64_t(f0) * beta[0] + int64_t(f1) * beta[1] + int64_t(f2) * beta[2] +
+                       int64_t(f3) * beta[3] + int64_t(f4) * beta[4] + int64_t(f5) * beta[5] +
+                       int64_t(f6) * beta[6];
+          int32_t pred = bfsga_clip(bfsga_fdiv(fb * av, 768), -16, 16);
+          int32_t ctx = 33 * av + pred + 16;
+          int pos = sign_dec.decode_cbit(&st[ctx], 4095);
+          xr[c] = pos ? av : -av;
+        }
+      }
+      for (size_t ri = 0; ri < nr; ri++) {
+        const int32_t* xr = A + (r + ri) * D + j;
+        const int32_t* pr = P + (r + ri) * D + j;
+        int32_t rs = 0, prs = 0;
+        for (size_t ji = 0; ji < nj; ji++) {
+          rs += xr[ji];
+          prs += xr[ji] * pr[ji];
+        }
+        row_s[ri] += rs;
+        prow_s[ri] += prs;
+      }
+    }
+    for (size_t ri = 0; ri < nr; ri++) {
+      const int32_t* xr = A + (r + ri) * D;
+      const int32_t* pr = P + (r + ri) * D;
+      for (size_t c = 0; c < D; c++) {
+        col[c] += xr[c];
+        pair_col[c] += xr[c] * pr[c];
+      }
+      for (size_t c1 = 0; c1 < D; c1++) {
+        const int32_t v1 = xr[c1];
+        if (!v1) continue;
+        int32_t* gr = gram + c1 * D;
+        for (size_t c2 = 0; c2 < D; c2++) gr[c2] += v1 * xr[c2];
+      }
+    }
+  }
+
+  for (size_t r0 = 0; r0 < rows; r0++) {
+    for (size_t c0 = 0; c0 < cols; c0++) {
+      const size_t src = trans ? (c0 * D + r0) : (r0 * D + c0);
+      out[r0 * cols + c0] = int8_t(A[src]);
+    }
+  }
+  std::free(pair_col);
+  std::free(col);
+  std::free(gram);
+  std::free(P);
+  std::free(A);
+}
+
 WeightsFile LoadId(Reader& r, const char* path) {
   const uint32_t n_tensors = r.u32();
   const uint32_t nA = r.u32(), lenA = r.u32(), K = r.u32();
+  const uint32_t lenM = r.u32(), lenS = r.u32();
   // stream A starts after the header; its zero cache byte is not stored
   BinDecoder dec(r.p - 1, size_t(lenA) + 1);
+  BinDecoder mag_dec(r.p + lenA, size_t(lenM));
+  BinDecoder sign_dec(r.p + lenA + lenM, size_t(lenS));
+  const int8_t* par = reinterpret_cast<const int8_t*>(r.p + lenA + lenM + lenS);
+  CountNode bfsga_zt;
+  CountNode* bfsga_mt = static_cast<CountNode*>(std::malloc(4 * 24 * 3 * 8 * sizeof(CountNode)));
+  CountNode* bfsga_st = static_cast<CountNode*>(std::malloc(8 * 33 * sizeof(CountNode)));
+  FrischCN(bfsga_mt, 4 * 24 * 3 * 8);
+  FrischCN(bfsga_st, 8 * 33);
   const size_t nx = K / 4 + 1;
   uint32_t* x = static_cast<uint32_t*>(std::calloc(nx, sizeof(uint32_t)));   // the carried number
   uint8_t* bufB = nullptr;   // stream B with its carried head
@@ -518,10 +695,12 @@ WeightsFile LoadId(Reader& r, const char* path) {
     if (i == nA) {
       // end of stream A: the K low bytes of the carried number are the head of
       // stream B, in front of it its zero cache byte (skipped unread)
-      const size_t nb = size_t(1) + K + (r.left - lenA);
+      const uint8_t* b_tail = reinterpret_cast<const uint8_t*>(par);
+      const size_t b_tail_len = size_t((r.p + r.left) - b_tail);
+      const size_t nb = size_t(1) + K + b_tail_len;
       bufB = static_cast<uint8_t*>(std::malloc(nb));
       std::memcpy(bufB + 1, x, K);
-      std::memcpy(bufB + 1 + K, r.p + lenA, r.left - lenA);
+      std::memcpy(bufB + 1 + K, b_tail, b_tail_len);
       dec = BinDecoder(bufB, nb);
       NpFrisch(m);
     }
@@ -616,6 +795,18 @@ WeightsFile LoadId(Reader& r, const char* path) {
 
     switch (encoding) {
       case ENC_INT4W: {
+        if (i < nA) {
+          char cnb[256];
+          std::memcpy(cnb, tmpl[ci].cn, tmpl[ci].cnlen);
+          cnb[tmpl[ci].cnlen] = 0;
+          size_t role = 3;
+          if (std::strstr(cnb, ".mlp.up.")) role = 0;
+          else if (std::strstr(cnb, ".mlp.down.")) role = 1;
+          else if (std::strstr(cnb, ".attention.")) role = 2;
+          DecodeBfsgaInt4(wf, t, ci, blk, role, rows, cols, mag_dec, sign_dec,
+                          bfsga_zt, bfsga_mt, bfsga_st, par);
+          break;
+        }
         // one zero-row flag per row, then the values through the tree of the
         // width context (T, N over the coded rows, cs[k] column sums of |q|,
         // n coded rows so far); a zero row stays as calloc left it
@@ -670,11 +861,13 @@ WeightsFile LoadId(Reader& r, const char* path) {
           }
           s = b;
         }
+        const int lb = (i < nA && !npkey) ? (f32 ? 5 : 7) : 8;
+        const int sh = 8 - lb;
         for (size_t k = 0, j = 0; k < numel; k++) {
           uint32_t hi = hc ? dec.decode_ctree(hc + (j < 4 ? j : 4) * 256, 8, CNT_LIMIT_F32HC)
                            : dec.decode_tree(s, 8);
           if (++j == cols) j = 0;
-          uint32_t v = (hi << 8) | dec.decode_tree(&s[256 + hi * 256], 8);
+          uint32_t v = (hi << 8) | (dec.decode_tree(&s[256 + hi * 256], lb) << sh);
           if (f32)
             reinterpret_cast<uint32_t*>(t.data)[k] = v << 16;
           else
@@ -720,6 +913,8 @@ WeightsFile LoadId(Reader& r, const char* path) {
     std::free(m->bf16c[c]);
     std::free(m->f32hc[c]);
   }
+  std::free(bfsga_mt);
+  std::free(bfsga_st);
   std::free(m);
   std::free(bufB);
   std::free(x);
@@ -747,7 +942,7 @@ WeightsFile WeightsFile::load_compressed(const char* path) {
   // reader decodes (it was a second read of the file in the engine)
   unsigned long long h = 14695981039346656037ULL;
   for (size_t i = 0; i < n; i++) h = (h ^ buf[i]) * 1099511628211ULL;
-  if (h != 0xb306a58a7e657f47ULL)
+  if (h != 0xd9a7e2cfa83ce2c0ULL)
     msg_stop(207)
 ;
   Reader r{buf + 8, n - 8, path};   // behind the magic (fixed by the fingerprint)

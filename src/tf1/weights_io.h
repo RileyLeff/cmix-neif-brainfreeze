@@ -65,7 +65,7 @@ inline float bf16_to_f32(uint16_t bits) {
 }  // namespace fx2
 
 #include <type_traits>
-static_assert(0xb306a58a7e657f47ULL == 0xb306a58a7e657f47ULL,
+static_assert(0xd9a7e2cfa83ce2c0ULL == 0xd9a7e2cfa83ce2c0ULL,
               "the stamped name list comes from another container than the stamped weights");
 namespace fx2 {
 namespace namen {

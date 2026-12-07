@@ -11,24 +11,28 @@ Public License v3.0 for `cmix-neif-brainfreeze`, forked from `cmix-neif-2.0`
 
 * **Dual Semantic Cache (`src/semantic_cache.h`, `src/predictor.{h,cpp}`, `src/tf1/opt/model_opt.{h,cpp}`, `src/tf1/tf1_engine.{h,cpp}`):**
   Added a second semantic cache (`sem2`) keyed on transformer layer-12 residual
-  states (`LastKey12()`, `kNLog2=23`, `kFlip2=1`, `kPre2=48`) alongside `sem1`
+  states (`LastKey12()`, `kNLog2=24`, `kFlip2=1`, `kPre2=48`) alongside `sem1`
   (layer-2, `kNLog=24`, `kFlip=3`, `kPre=128`), sharing a widened 64 MiB stream
-  history ring (`kWhLog=26`). Wired `sem2` into layer-0, stage-1, and end-stage
-  correction/learning.
+  history ring (`kWhLog=26`), with cross-cache log-odds feature (`cross_rx`)
+  and deduplicated `sem_cur_` dispatch. Wired `sem2` into layer-0, stage-1, and
+  end-stage correction/learning.
 * **Exact Fast-Weight Prior-Gate Gradient (`src/tf1/opt/bank_fw_prior.h`, `src/tf1/opt/glue.{h,cpp}`, `src/tf1/opt/model_opt.cpp`):**
   Added the exact prior-logit gate derivative (`BankFwPriorAdd`) to the online
   fast-weight backward pass (`fw_update`) and scaled the fast-weight step size
   (`kap`) by `0.5x`.
-* **BITLSTM State Carry & Adaptive SSE Gate (`src/bit_head.{h,cpp}`, `src/final_mix.{h,cpp}`, `src/predictor.cpp`):**
-  Carried BITLSTM recurrent state `(h, c)` across windows (resetting only on
-  slot switches), indexed hidden projection refreshes by an explicit byte
-  boundary epoch (`OnByteBoundary()`), and replaced the fixed `0.4` SSE blend
-  with an adaptive 8-slot per-bitpos gate (`SseGate` / `SseLearn`).
+* **BITLSTM Refit, State Carry & Adaptive SSE Gate (`src/bit_head.{h,cpp}`, `src/bit_head_weights.h`, `training/bitl/record/*.nblb`, `src/coder/{encoder,decoder}.cpp`, `src/final_mix.{h,cpp}`, `src/predictor.cpp`):**
+  Refitted stateful BITLSTM weights on the updated stream, carried BITLSTM
+  recurrent state `(h, c)` across windows (resetting only on slot switches),
+  gated the meta-off indicator cleanly on `*bitl_zone_ == 3u`, indexed hidden
+  projection refreshes by an explicit byte boundary epoch (`OnByteBoundary()`),
+  and replaced the fixed `0.4` SSE blend with an adaptive 8-slot per-bitpos
+  gate (`SseGate` / `SseLearn`).
 * **Mixer, Link-Context & Memory Allocation (`src/mixer/mixer.{h,cpp}`, `src/tf1/tf1_z3.h`, `src/models/ppmd_page.{h,cpp}`):**
   Lifted `mixer_0_[0]` context limit to `65,536`, widened `tf1_z3` link-context
   prefix (`budget=512`, `max_mentions=16`), lifted the PPMd dynamic page pool
-  ceiling from `4096 MiB` to `4480 MiB`, and set the RSS clamp `DYN_KLEMME_KIB`
-  to `10,300,000 KiB`.
+  ceiling from `4096 MiB` to `4480 MiB`, set the RSS clamp `DYN_KLEMME_KIB` to
+  `10,420,000 KiB` (safely below the 10 GiB cap), and added
+  `posix_fadvise(..., POSIX_FADV_RANDOM)` on the PPMd backing file.
 * **Legacy Model & DSM Pruning (`src/predictor.cpp`, `src/context-manager.cpp`, `src/models/match.{h,cpp}`, `src/models/fxcmv1.cpp`):**
   Pruned unused legacy `cmix` models (`bracket_model_`, `direct_models_`,
   `indirect_ns_models_`, `indirect_r_models_`, `grammar_match_`, `hashes_ind1`,
@@ -42,7 +46,7 @@ Public License v3.0 for `cmix-neif-brainfreeze`, forked from `cmix-neif-2.0`
   `Predictor::OnFirstArticle()` clears redirect-era semantic cache means and LSH
   buckets (`SemKeyReset()`), resets transformer fast-weight state (`fw_reset()`),
   and recycles saturated `mixer_0_` tables (`>= 8000` rows) via a reusable
-  `Mixer::Rekey()` pool.
+  `Mixer::Rekey()` pool and `Mixer::MetalrSteps0()`.
 
 ## 3. Bit-Exact AVX2 Inference Speed Stack
 
@@ -52,9 +56,11 @@ Public License v3.0 for `cmix-neif-brainfreeze`, forked from `cmix-neif-2.0`
   pairs are non-zero.
 * **Fast Weights (`src/tf1/opt/model_opt.cpp`, `src/tf1/opt/glue.{h,cpp}`):**
   Replaced full `FWK x DMLP` expiry scans with an `O(nnz)` pending-update ring
-  (`fw_ring_bj` / `fw_ring_n`), added column prefetching in `fw_apply`, and
-  removed the redundant `head_softcap_softmax` call in `fw_head` by returning
-  `out_softcap` from `head_plm_softcap_softmax`.
+  (`fw_ring_bj` / `fw_ring_n`), vectorized `fw_update` variance decay, `sqrt`,
+  and reciprocal scaling with AVX2 (`_mm256_mul_ps`, `_mm256_sqrt_ps`,
+  `_mm256_div_ps`), added column prefetching in `fw_apply`, and removed the
+  redundant `head_softcap_softmax` call in `fw_head` by returning `out_softcap`
+  from `head_plm_softcap_softmax`.
 * **Semantic Cache (`src/predictor.{h,cpp}`, `src/semantic_cache.h`):**
   Deduplicated the `SemByteStart` probability scan across `sem1` and `sem2`,
   replaced full insertion sort with exact partial selection of `kFlip`/`kFlip2`
@@ -73,9 +79,9 @@ Public License v3.0 for `cmix-neif-brainfreeze`, forked from `cmix-neif-2.0`
   `-fno-expensive-optimizations` in stage-2 compilation.
 * **`makefile`:** Added `-falign-functions=1 -falign-loops=1`,
   `-Wl,-mllvm,-align-loops=1`, and `-Os` on non-TF1 units, reducing the final
-  `comp9` binary to `3,578,272 B`.
+  `comp9` binary to `3,511,503 B`.
 
-## 5. Unsigned 8-Bit `ReLU^2` Quantization (`FX2_ACT_U8`) & Retrained Weights
+## 5. Unsigned 8-Bit `ReLU^2` Quantization (`FX2_ACT_U8`), Retrained Weights & `BFSGA002` Weight Codec
 
 * **`src/tf1/opt/qmat_dense.cpp`, `src/tf1/opt/qmat_sparse.cpp`:**
   Quantized non-negative `ReLU^2` `mlp.down` activations to unsigned `[0..254]`
@@ -83,14 +89,15 @@ Public License v3.0 for `cmix-neif-brainfreeze`, forked from `cmix-neif-2.0`
   nibble, `FLUSH_PAIRS4=9`) with zero extra instructions.
 * **`weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5`, `src/transformer.h`, `src/tf1/weights_io.h`, `src/tf1/weights_io_compressed.cpp`:**
   Replaced the `3,744,629 B` upstream weights container with the retrained and
-  Frozen-Q polished `FX2_ACT_U8` container (`3,292,874 B`, FNV-1a
-  `0xb306a58a7e657f47`).
+  Brainfreeze polished `FX2_ACT_U8` container packed in the lossless 2-stream
+  context-modeled `BFSGA002` format (`3,223,848 B`, FNV-1a
+  `0xd9a7e2cfa83ce2c0`, SHA-256 `06e64067bbbf113f0c4b547074ed54b9373f228bb62f6a73b603cbeac83a5508`).
 
 ## 6. Open-Source Training & Export Pipeline
 
 * **`train/`, `TRAINING.md`:** Added self-contained scripts to reproduce the
   100M BF16 Mega-Teacher, Top-32 logit cache, static 16-layer transformer QAT,
-  `FX2_ACT_U8` Frozen-Q polish, and bounded-carry `FX2TFWP5` `.np2.c5` export.
+  `FX2_ACT_U8` Brainfreeze polish, and bounded-carry `FX2TFWP5` `.np2.c5` export.
 
 ---
 

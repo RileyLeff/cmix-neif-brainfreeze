@@ -106,6 +106,7 @@ class Predictor {
   void TreffLearn(int bit);
   semantic_cache::State sem_;
   std::unique_ptr<semantic_cache::State> sem2_;
+  semantic_cache::State* sem_cur_ = &sem_;
   cache_hit::State treff_;
   adaptive_depth::State adepth_;
   unsigned long long GetNumModels();

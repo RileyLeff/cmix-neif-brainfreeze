@@ -81,6 +81,7 @@ int start(unsigned long long heapgroesse, unsigned long long pufferbytes,
   if (V.fd < 0) { msg_note(8); return 4; }
   if (ftruncate(V.fd, (off_t)heapgroesse) != 0) {
     msg_note(9); return 5; }
+  (void)posix_fadvise(V.fd, 0, 0, POSIX_FADV_RANDOM);
 
   // 3) frame pool in a memfd, so its first pages can be mapped a second
   //    time behind the pool (ring mirror against the wrap).

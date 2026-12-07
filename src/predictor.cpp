@@ -620,7 +620,10 @@ __attribute__((noinline)) void Predictor::OnFirstArticle() {
 
 __attribute__((noinline)) void Predictor::RekeyMixers() {
   for (unsigned int i = 0; i < mixer_0_.size(); ++i) {
-    if (mixer_0_[i].NumRows() >= 8000u) mixer_0_[i].Rekey();
+    if (mixer_0_[i].NumRows() >= 8000u) {
+      mixer_0_[i].Rekey();
+      mixer_0_[i].MetalrSteps0();
+    }
   }
 }
 
@@ -1223,7 +1226,7 @@ __attribute__((noinline)) void Predictor::Sem1ByteStart(int strom_pb, bool live,
 // neighbour, agreement of the match byte, the fast-weight top-1 and the PPMd
 // top-1 with the cache top-1, weights of the other readouts
 __attribute__((noinline)) void Predictor::SemUtByte(int topb) {
-  semantic_cache::State& s = sem_;
+  semantic_cache::State& s = *sem_cur_;
   s.topb = topb;
   s.htopb = topb;
   s.wfg = 0;
@@ -1293,7 +1296,7 @@ __attribute__((noinline)) void Predictor::SemUtByte(int topb) {
 // class x letter-run class), mixed per bit position
 __attribute__((noinline)) uint32_t Predictor::SemUtCorrect(uint32_t p32) {
   using namespace semantic_cache;
-  semantic_cache::State& s = sem_;
+  semantic_cache::State& s = *sem_cur_;
   const unsigned int ctx = manager_.bit_context_;
   const int k = 31 - __builtin_clz(ctx | 1u);
   double* f = s.uf;
@@ -1315,7 +1318,7 @@ __attribute__((noinline)) uint32_t Predictor::SemUtCorrect(uint32_t p32) {
       const unsigned int c = 0x100u | s.nbyte[0];
       f[10] = ((c >> (8 - k)) != ctx) ? 0.0 : s.l10[(c >> (7 - k)) & 1u];
     }
-    f[11] = xk;   // temperature T: the weights and their sum are nw and wsum
+    f[11] = s.cross_rx;
     f[12] = s.n_n ? SemUtReadM(s.rm[4], s.ws_n) : 0.0;
     f[13] = s.n_f ? SemUtReadM(s.rm[5], s.ws_f) : 0.0;
   }
@@ -1363,7 +1366,7 @@ __attribute__((noinline)) uint32_t Predictor::SemUtCorrect(uint32_t p32) {
 
 __attribute__((noinline)) void Predictor::SemUtLearn(int bit) {
   using namespace semantic_cache;
-  semantic_cache::State& s = sem_;
+  semantic_cache::State& s = *sem_cur_;
   if (s.cell < 0) return;
   const double lr = (double)kLrE6 * 1e-6;
   SemUtStep(s.u4w[s.uc[0]], s.u4g[s.uc[0]], s.uf, kUIn, s.uz[0], bit, lr);
@@ -1450,51 +1453,9 @@ __attribute__((noinline)) void Predictor::SemKeyReset() {
 }
 
 __attribute__((noinline)) void Predictor::Sem2UtByte(int topb) {
-  semantic_cache::State& s = *sem2_;
-  s.topb = topb;
-  s.htopb = topb;
-  s.wfg = 0;
-  const uint32_t a0 = s.aage[0];
-  s.gcl = a0 < 2048u ? 0 : (a0 < 1048576u ? 1 : 2);
-  const cache_hit::State& tr = treff_;
-  s.mtop = (tr.mlen > 0 && tr.mbyte == topb) ? 1 : 0;
-  s.ftop = (tr.fa == topb) ? 1 : 0;
-  s.ptop = (tr.pa == topb) ? 1 : 0;
-  const double tinv = 1000.0 / (double)semantic_cache::kTE3;
-  s.hws = 0.0;
-  for (int j = 0; j < s.nn; ++j) { s.hw[j] = exp(s.asim[j] * 4.0 * tinv); s.hws += s.hw[j]; }
-  s.n_n = s.n_f = 0;
-  s.ws_n = s.ws_f = 0.0;
-  for (int j = 0; j < s.nn; ++j) {
-    if (s.aage[j] < semantic_cache::kUAge) { ++s.n_n; s.ws_n += s.nw[j]; }
-    else { ++s.n_f; s.ws_f += s.nw[j]; }
-  }
-  s.uo1[0] = s.ws * 3 + s.gcl;
-  s.uo1[1] = (s.cls * 2 + s.agr) * 6 + s.ws * 3 + s.gcl;
-  s.uo3[0] = s.ecl;
-  s.uo3[1] = (s.cls * 2 + s.agr) * 64 + s.ecl;
-  {
-    uint64_t bm[4] = {0, 0, 0, 0};
-    for (int j = 0; j < s.nn; ++j) bm[s.nbyte[j] >> 6] |= 1ull << (s.nbyte[j] & 63);
-    int g = 0;
-    for (int w = 0; w < 4; ++w)
-      for (uint64_t bb = bm[w]; bb; bb &= bb - 1) {
-        const int c = w * 64 + __builtin_ctzll(bb);
-        s.gb[g] = (uint8_t)c;
-        s.gix[c] = (uint8_t)g;
-        ++g;
-      }
-    s.ngr = g;
-    memset(s.gm, 0, sizeof(s.gm[0]) * (size_t)g);
-    for (int j = 0; j < s.nn; ++j) {
-      double* m = s.gm[s.gix[s.nbyte[j]]];
-      m[0] += s.nw[j];
-      m[1] += s.hw[j];
-      m[j < s.nfr ? 2 : 3] += s.nw[j];
-      m[s.aage[j] < semantic_cache::kUAge ? 4 : 5] += s.nw[j];
-      m[6] += 1.0;
-    }
-  }
+  sem_cur_ = sem2_.get();
+  SemUtByte(topb);
+  sem_cur_ = &sem_;
 }
 
 __attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb, bool live, double p1, int t1) {
@@ -1834,87 +1795,18 @@ __attribute__((noinline)) void Predictor::Sem2ByteStart(int strom_pb, bool live,
 }
 
 __attribute__((noinline)) uint32_t Predictor::Sem2UtCorrect(uint32_t p32) {
-  using namespace semantic_cache;
-  semantic_cache::State& s = *sem2_;
-  const unsigned int ctx = manager_.bit_context_;
-  const int k = 31 - __builtin_clz(ctx | 1u);
-  double* f = s.uf;
-  const double conf = s.rc;
-  const double xk = s.rx;
-  const bool info = conf > 0.0;
-  f[0] = SemClamp(log((double)p32 / (4294967296.0 - (double)p32)), 30.0);
-  f[1] = xk;
-  f[2] = 1.0;
-  f[3] = xk * conf;
-  f[4] = SemClamp(SemUtLogitP((double)tf1_slot_output), 30.0);
-  f[5] = SemClamp(SemUtLogitP((double)fw_slot_output), 30.0);
-  f[6] = SemClamp((double)layers_[0].Inputs()[mxs_ppmd_ix_], 30.0);
-  f[7] = SemClamp((double)adepth_.f[2], 30.0);
-  {
-    f[8] = SemUtReadM(s.rm[1], s.hws);
-    f[9] = SemUtReadC((int)s.rm[6][0], (int)s.rm[6][1], s.nn);
-    {
-      const unsigned int c = 0x100u | s.nbyte[0];
-      f[10] = ((c >> (8 - k)) != ctx) ? 0.0 : s.l10[(c >> (7 - k)) & 1u];
-    }
-    f[11] = xk;
-    f[12] = s.n_n ? SemUtReadM(s.rm[4], s.ws_n) : 0.0;
-    f[13] = s.n_f ? SemUtReadM(s.rm[5], s.ws_f) : 0.0;
-  }
-  {
-    const unsigned int tb = (unsigned int)s.topb;
-    const double vote = ((((0x100u | tb) >> (8 - k))) == ctx) ? (((tb >> (7 - k)) & 1u) ? 1.0 : -1.0) : 0.0;
-    f[14] = vote * (double)s.mtop;
-    f[15] = vote * (double)s.ftop;
-    f[16] = vote * (double)s.ptop;
-  }
-  f[17] = info ? xk * (s.hrate - 0.4) : 0.0;
-  {
-    const int nf = s.nfr, ng = s.nn - s.nfr;
-    if (!s.wfg) {
-      double wf = 0.0, wg = 0.0;
-      for (int j = 0; j < nf; ++j) wf += s.nw[j];
-      for (int j = nf; j < s.nn; ++j) wg += s.nw[j];
-      s.wf = wf;
-      s.wg = wg;
-      s.wfg = 1;
-    }
-    f[18] = nf > 0 ? SemUtReadM(s.rm[2], s.wf) : 0.0;
-    f[19] = ng > 0 ? SemUtReadM(s.rm[3], s.wg) : 0.0;
-  }
-  const int c1 = k * 48 + s.uo1[info], c2 = k * 256 + s.pb, c3 = k * 512 + s.uo3[info];
-  double z1 = 0.0, z2 = 0.0, z3 = 0.0;
-  for (int i = 0; i < kUIn; ++i) { z1 += s.u4w[c1][i] * f[i]; z2 += s.u5w[c2][i] * f[i]; z3 += s.u6w[c3][i] * f[i]; }
-  s.uz[0] = SemClamp(z1, 30.0);
-  s.uz[1] = SemClamp(z2, 30.0);
-  s.uz[2] = SemClamp(z3, 30.0);
-  s.uc[0] = c1;
-  s.uc[1] = c2;
-  s.uc[2] = c3;
-  const double* fw = s.ufw[k];
-  s.ufz = SemClamp(fw[0] * s.uz[0] + fw[1] * s.uz[1] + fw[2] * s.uz[2] + fw[3], 30.0);
-  s.cell = k;
-  s.ufe = exp(-s.ufz);
-  double v = floor(1.0 / (1.0 + s.ufe) * 4294967296.0 + 0.5);
-  if (v < 1.0) v = 1.0;
-  if (v > 4294967295.0) v = 4294967295.0;
-  return (uint32_t)v;
+  sem2_->cross_rx = sem_.rok ? SemClamp(sem_.rx, 30.0) : 0.0;
+  sem_cur_ = sem2_.get();
+  const uint32_t r = SemUtCorrect(p32);
+  sem_cur_ = &sem_;
+  return r;
 }
 
 __attribute__((noinline)) void Predictor::Sem2UtLearn(int bit) {
-  using namespace semantic_cache;
   if (!sem2_) return;
-  semantic_cache::State& s = *sem2_;
-  if (s.cell < 0) return;
-  const double lr = (double)kLrE6 * 1e-6;
-  SemUtStep(s.u4w[s.uc[0]], s.u4g[s.uc[0]], s.uf, kUIn, s.uz[0], bit, lr);
-  SemUtStep(s.u5w[s.uc[1]], s.u5g[s.uc[1]], s.uf, kUIn, s.uz[1], bit, lr);
-  SemUtStep(s.u6w[s.uc[2]], s.u6g[s.uc[2]], s.uf, kUIn, s.uz[2], bit, lr);
-  {
-    const double ff[4] = {s.uz[0], s.uz[1], s.uz[2], 1.0};
-    SemUtStepE(s.ufw[s.cell], s.ufg[s.cell], ff, 4, s.ufe, bit, lr * 0.2);
-  }
-  s.cell = -1;
+  sem_cur_ = sem2_.get();
+  SemUtLearn(bit);
+  sem_cur_ = &sem_;
 }
 
 __attribute__((noinline)) void Predictor::Sem2PredBit() {

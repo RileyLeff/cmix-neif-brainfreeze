@@ -58,7 +58,7 @@ constexpr int kFlip2 = 1;              // extra buckets per table (sem2)
 constexpr int kProbe2 = kFlip2 + 1;    // buckets read per table (sem2)
 constexpr int kNLog = 24;              // key ring of 2^kNLog entries (sem1)
 constexpr uint32_t kN = 1u << kNLog;
-constexpr int kNLog2 = 23;             // key ring of 2^kNLog2 entries (sem2)
+constexpr int kNLog2 = 24;             // key ring of 2^kNLog2 entries (sem2)
 constexpr uint32_t kN2 = 1u << kNLog2;
 constexpr int kK = 32;                 // neighbours of a lookup
 constexpr int kSk = 96;                // sketch bits held in a slot
@@ -164,6 +164,7 @@ struct State {
   // neighbours, log-odds, consistent mass
   int rok;
   double rx, rc;
+  double cross_rx;
   double l10[2];   // f[10] for a consistent nearest neighbour with bit 0 / 1
   // BITLSTM columns: the similarity column of this byte and the first column
   // of the last Predict()

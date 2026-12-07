@@ -153,7 +153,7 @@ inline void SetBlobForm() { BlobForm() = true; }
 // is read from the environment.
 inline const char* WeightsPath() { return "weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5"; }
 inline unsigned long long WeightsFingerprint() {
-  return 0xb306a58a7e657f47ULL;
+  return 0xd9a7e2cfa83ce2c0ULL;
 }
 inline bool Mute() { return false; }
 
