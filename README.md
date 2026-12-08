@@ -2,6 +2,15 @@
 
 Hi, I'm Riley. This is the code behind my submission to the Hutter Prize. I've been working on this (alongside numerous AI agents) for the last several months, and finally got far enough ahead of the leader to punch in a submission of my own. This whole process has been a ton of fun and I've learned so much.
 
+| Metric | `cmix-neif-2.0` | **`cmix-neif-brainfreeze`** | Delta |
+|---|---:|---:|---:|
+| **Hutter Score (`S`)** | `93,388,956 B` | **`92,377,889 B`** | **`-1,011,067 B` (`-1.08%`)** |
+| Self-extracting `archive9` | `89,346,392 B` | **`88,866,386 B`** | `-480,006 B` |
+| Compressor `comp9` | `4,042,564 B` | **`3,511,503 B`** | `-531,061 B` |
+| Packed neural weights (`BFSGA002`) | `3,744,629 B` | **`3,223,848 B`** | `-520,781 B` (`-1.04 MB` in `S`) |
+| Compress / Decompress (`c2d`, 1 core) | `49.18 h` / `49.30 h` | **`51.84 h`** / `~52.0 h` | limit `54.18 h` (`GB5=1292`) |
+| Peak RAM / Temp Disk | `9.77 GiB` / `~13 GB` | **`9.69 GiB`** / **`12.48 GB`** | limit `10 GiB` / `100 GB` |
+
 ## About The Hutter Prize
 
 For any newcomers, the aim of the Hutter Prize is to build a model that compresses 1 GB of Wikipedia text (a dataset called `enwik9`) as small as possible and decompresses it back to the original 1 GB file losslessly. The size of your model counts against your score: including pre-trained neural weights actually counts *double* against your score if they appear in both the compressor and decompressor.
