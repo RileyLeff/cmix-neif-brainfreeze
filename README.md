@@ -8,8 +8,8 @@ Hi, I'm Riley. This is the code behind my submission to the Hutter Prize. I've b
 | Self-extracting `archive9` | `89,346,392 B` | **`88,866,386 B`** | `-480,006 B` |
 | Compressor `comp9` | `4,042,564 B` | **`3,511,503 B`** | `-531,061 B` |
 | Packed neural weights (`BFSGA002`) | `3,744,629 B` | **`3,223,848 B`** | `-520,781 B` (`-1.04 MB` in `S`) |
-| Compress / Decompress (`c2d`, 1 core) | `49.18 h` / `49.30 h` | **`51.84 h`** / `~52.0 h` | limit `54.18 h` (`GB5=1292`) |
-| Peak RAM / Temp Disk | `9.77 GiB` / `~13 GB` | **`9.69 GiB`** / **`12.48 GB`** | limit `10 GiB` / `100 GB` |
+| Compress / Decompress (`c2d`, 1 core) | `49.18 h` / `49.30 h` | **`51.84 h`** / **`52.28 h`** | limit `54.18 h` (`GB5=1292`) |
+| Peak RAM / Temp Disk | `9.77 GiB` / `~13 GB` | **`9.69 GiB`** / **`12.48 GB`** (`8.06 GB` decomp) | limit `10 GiB` / `100 GB` |
 
 ## About The Hutter Prize
 
@@ -180,7 +180,7 @@ A handful of pure engineering speedups used to afford some of the changes above.
 | Attention | Fused `exp_quant_pairs` (`-9.80f` zero-skip) + sparse PV accumulation (`<= 75%` active pairs) |
 | Fast Weights | `O(nnz)` pending expiry ring + AVX2-vectorized `fw_update` (`_mm256_mul/sqrt/div_ps`) + `fw_apply` prefetch + removed redundant `head_softcap_softmax` |
 | Semantic Cache & I/O | Deduplicated `SemByteStart`, partial top-k selection, 0-ULP `sqrt` LUT (`8193` entries), hugepage key rings, `POSIX_FADV_RANDOM` on PPMd paging file |
-| Impact | `100%` bit-exact; verified 1-core `enwik9` compression time **`51.84 h`** (`+2.34 h` under the `54.18 h` limit) |
+| Impact | `100%` bit-exact; verified 1-core `enwik9` compress **`51.84 h`** (`+2.34 h` margin) / cold-cache decompress **`52.28 h`** (`+1.90 h` margin) under `54.18 h` limit |
 | Code & Artifacts | [`src/tf1/opt/attn.cpp`](src/tf1/opt/attn.cpp), [`src/tf1/opt/model_opt.cpp`](src/tf1/opt/model_opt.cpp), [`src/semantic_cache.h`](src/semantic_cache.h), [`src/models/ppmd_page.cpp`](src/models/ppmd_page.cpp), [`makefile`](makefile) |
 
 In the interest of being a good Hutter Prize citizen, I'm sharing the full training scripts ([`TRAINING.md`](TRAINING.md), [`train/`](train/)), intermediate checkpoints (including the 100M teacher, see [checkpoint manifest](TRAINING.md#checkpoints--intermediate-snapshots-manifest)), training curves ([`docs/curves/`](docs/curves/)), and AVX2 kernels ([`src/tf1/opt/`](src/tf1/opt/)). If there's something you need to reproduce this work or build on it and you don't see it in the repo, please file an issue and let me know!
@@ -202,11 +202,12 @@ Riley
 | Margin vs `cmix-neif-2.0` (`(L - S) / L`) | n/a | **1.08%** (`-1,011,067 B`) |
 | Test machine & Geekbench 5 (1-core) | AMD EPYC 7B13 (`c2d-highcpu-8`, 1 core) | AMD EPYC 7B13 (`c2d-highcpu-8`, 1 core, GB5 = **1292**, limit `54.18 h`) |
 | Compression wall time (`c2d-highcpu-8`, 1 core) | 49.18 h | **51.84 h** (`186,607 s`) |
-| Decompression wall time (`c2d-highcpu-8`, 1 core) | 49.30 h | ~52.0 h *(in progress)* |
-| Peak process-tree RSS | 9.77 GiB | **9.69 GiB** (`10,162,092 KiB`) |
-| Peak temporary disk (HDD) | ~13 GB | **12.48 GB** (`12,475,310,080 B`) |
+| Decompression wall time (`c2d-highcpu-8`, 1 core, cold cache) | 49.30 h | **52.28 h** (`188,202 s`, HPJA `PASS`, bit-exact) |
+| Peak process-tree RSS | 9.77 GiB | **9.69 GiB** (`10,162,092 KiB` comp / `10,160,988 KiB` decomp) |
+| Peak temporary disk (HDD) | ~13 GB | **12.48 GB** (`12,475,310,080 B` comp / `8.06 GB` decomp) |
 | `sha256(comp9)` | `976bf2d3...` | `8f131584ada52e09e65375004ac5f8b14ffc25232ece9054e61ab8ffef2e1131` |
 | `sha256(archive9)` | `88dd7087...` | `93074c96f6515808d5fc5785f39c6276449576ebff34fe558a6af0b604d823d0` |
+| `sha256(enwik9_uncompressed)` | `159b8535...` | `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc` (bit-exact `enwik9`) |
 | `sha256(comp9.tar.gz)` (HPJA source package) | n/a | `ca3bf0b9ba2ea4dce0fb997690e6cfc2cc4b4880e9f51cde8004cdb00424300a` |
 
 ---

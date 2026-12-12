@@ -1,7 +1,7 @@
 # Build environment of this entry
 #
 # Built inside Ubuntu 24.04 LTS with clang-18 / lld-18 (LTO + PGO).
-# Qualification mode: serial single-core on c2d-highcpu-8 with local NVMe SSD.
+# Qualification mode: serial single-core on c2d-highcpu-8 with HDD-backed work disk (cold cache).
 
 target                 linux-x86_64, x86-64-v3 (AVX2+FMA), single thread
 distribution           Ubuntu 24.04 LTS
