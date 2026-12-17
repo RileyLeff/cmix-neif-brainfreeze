@@ -81,7 +81,7 @@ Predicting the signs buys back a few tens of kB.
 | Mechanism | 2-stream range coder separating magnitudes (`|q|`) and `+/-` signs on top of `cmix-neif-2.0`'s Lehmer bits-back (`K = 20,349 B`) |
 | Sign Predictor | 7-weight linear model (`beta[0..6]`) using running column Gram matrix (`X^T X`) + peer matrices (`mlp.down`/`mlp.up^T`, `key`/`query`, `value`/`key`) |
 | Final Container | **`3,223,848 B`** (`-520,781 B/copy` = `-1,041.6 kB` in `S` vs `cmix-neif-2.0`; FNV-1a `0xd9a7e2cfa83ce2c0`) |
-| Code & Artifacts | [`src/tf1/weights_io_compressed.cpp`](src/tf1/weights_io_compressed.cpp), [`train/export_np2.py`](train/export_np2.py), [`weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5`](weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5), [HF Weights](https://huggingface.co/rileyleff/cmix-neif-brainfreeze/resolve/main/weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5) |
+| Code & Artifacts | [`src/tf1/weights_io_compressed.cpp`](src/tf1/weights_io_compressed.cpp), [`train/export_np2.py`](train/export_np2.py), [`train/repack_bfsga002.py`](train/repack_bfsga002.py), [`weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5`](weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5), [HF Weights](https://huggingface.co/rileyleff/cmix-neif-brainfreeze/resolve/main/weights-poc8m_w2048_tf2t3_pruned_v5k_np2.c5) |
 
 #### 4. Self-Extracting x86-CM Packer & Compact Build Flags
 
@@ -257,3 +257,7 @@ This project stands directly on the work of the Hutter Prize and open-source com
 - **Marcus Wölk** (`cmix-neif-1.0` and `cmix-neif-2.0`, commit `35d1957`, the direct fork base of this repository)
 
 Also, thank you to the Research Computing staff at my university for lending me some A100 time for the model retraining!
+
+---
+
+**Update (12/17/26):** Forgot to include the `BFSGA002` weight encoder in the initial release — added it at [`train/repack_bfsga002.py`](train/repack_bfsga002.py) in commit [`96b7300`](https://github.com/RileyLeff/cmix-neif-brainfreeze/commit/96b7300cc5e67e54c4f523b0329ca750e5a502b9) (h/t Aryan Shrivastava for the request!).
