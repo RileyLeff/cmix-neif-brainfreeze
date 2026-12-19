@@ -2,6 +2,8 @@
 
 Hi, I'm Riley. This is the code behind my submission to the Hutter Prize. I've been working on this (alongside numerous AI agents) for the last several months, and finally got far enough ahead of the leader to punch in a submission of my own. This whole process has been a ton of fun and I've learned so much.
 
+> **Update (12/18/26):** Officially **PASSED** Hutter Prize technical judging (`S = 92,377,889 B`, `52:02:11` decompress / `52:12:07` compress vs `54:33:34` allowance, `9.69 GiB` formal peak RSS, byte-exact `enwik9`) — see the [Hutter Prize thread](https://groups.google.com/g/Hutter-Prize/c/cgyR49zT6sk).
+
 | Metric | `cmix-neif-2.0` | **`cmix-neif-brainfreeze`** | Delta |
 |---|---:|---:|---:|
 | **Hutter Score (`S`)** | `93,388,956 B` | **`92,377,889 B`** | **`-1,011,067 B` (`-1.08%`)** |
@@ -261,3 +263,5 @@ Also, thank you to the Research Computing staff at my university for lending me 
 ---
 
 **Update (12/17/26):** Forgot to include the `BFSGA002` weight encoder in the initial release — added it at [`train/repack_bfsga002.py`](train/repack_bfsga002.py) in commit [`96b7300`](https://github.com/RileyLeff/cmix-neif-brainfreeze/commit/96b7300cc5e67e54c4f523b0329ca750e5a502b9) (h/t Aryan Shrivastava for the request!).
+
+**Update (12/18/26):** Official Hutter Prize technical judging verdict: **PASS** (`S = 92,377,889 B`, `52:02:11` decompress / `52:12:07` compress vs `54:33:34` allowance, `9.69 GiB` peak RSS, bit-exact `enwik9`; [Hutter Prize Google Group thread](https://groups.google.com/g/Hutter-Prize/c/cgyR49zT6sk)).
